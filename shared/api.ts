@@ -1,0 +1,99 @@
+import type {
+  AppMeta,
+  CertAsset,
+  DeviceConnection,
+  EnvStatus,
+  ImportCertRequest,
+  InstallRequest,
+  IosDevice,
+  IpaInfo,
+  JobEvent,
+  JobState,
+  PairingRecordFile,
+  SignOptions,
+  StudioSettings,
+  WindowState
+} from './types'
+
+export interface PickCertFilesResult {
+  p12Path: string
+  profilePath: string
+}
+
+export interface DeviceListResult {
+  devices: IosDevice[]
+  error?: string
+}
+
+export interface StudioApi {
+  app: {
+    meta(): Promise<AppMeta>
+    windowState(): Promise<WindowState>
+    minimize(): Promise<void>
+    toggleMaximize(): Promise<void>
+    close(): Promise<void>
+    onWindowState(callback: (state: WindowState) => void): () => void
+    onOpenFile(callback: (filePath: string) => void): () => void
+  }
+  settings: {
+    get(): Promise<StudioSettings>
+    update(patch: Partial<StudioSettings>): Promise<StudioSettings>
+  }
+  env: {
+    check(): Promise<EnvStatus>
+  }
+  ipa: {
+    pick(): Promise<string | null>
+    inspect(path: string): Promise<IpaInfo>
+    suggestOutput(ipaPath: string, appName?: string): Promise<string>
+    reveal(path: string): Promise<void>
+  }
+  certs: {
+    list(): Promise<CertAsset[]>
+    pickFiles(): Promise<PickCertFilesResult | null>
+    import(request: ImportCertRequest): Promise<CertAsset>
+    delete(id: string): Promise<void>
+    setActive(id: string): Promise<void>
+    rename(id: string, name: string): Promise<CertAsset>
+    reveal(id: string): Promise<void>
+  }
+  pairing: {
+    list(): Promise<PairingRecordFile[]>
+    pickFile(): Promise<string | null>
+    importFile(path: string): Promise<PairingRecordFile>
+    exportRecord(udid: string): Promise<string | null>
+    remove(udid: string): Promise<void>
+    backup(udid: string): Promise<PairingRecordFile>
+    openFolder(): Promise<void>
+    reveal(path: string): Promise<void>
+  }
+  devices: {
+    list(): Promise<DeviceListResult>
+    pair(udid: string, connection?: DeviceConnection): Promise<JobState>
+    enableWifi(udid: string, connection?: DeviceConnection): Promise<JobState>
+    install(request: InstallRequest): Promise<JobState>
+  }
+  sign: {
+    start(options: SignOptions): Promise<JobState>
+    cancel(jobId: string): Promise<boolean>
+    pickDylibs(): Promise<string[]>
+    pickOutput(defaultPath: string): Promise<string | null>
+  }
+  jobs: {
+    get(id: string): Promise<JobState | null>
+    onEvent(callback: (event: JobEvent) => void): () => void
+  }
+  dialog: {
+    pickDirectory(): Promise<string | null>
+  }
+  shell: {
+    openExternal(url: string): Promise<void>
+  }
+  getPathForFile(file: File): string
+}
+
+declare global {
+  interface Window {
+    studio: StudioApi
+  }
+}

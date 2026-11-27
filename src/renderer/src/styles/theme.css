@@ -1,0 +1,292 @@
+/* ============================================================
+   ZSign Studio — design tokens
+   ============================================================ */
+
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'SFMono-Regular', Consolas,
+    'Liberation Mono', monospace;
+
+  --radius-sm: 7px;
+  --radius-md: 9px;
+  --radius-lg: 12px;
+  --radius-xl: 14px;
+
+  --titlebar-h: 44px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fast: 120ms var(--ease);
+  --normal: 180ms var(--ease);
+
+  --btn-primary-bg: #171717;
+  --btn-primary-text: #ffffff;
+  --btn-primary-hover: #000000;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f6f6f3;
+  --bg-2: #fbfbf9;
+  --surface: #ffffff;
+  --surface-solid: #ffffff;
+  --surface-strong: rgba(255, 255, 255, 0.96);
+  --surface-2: #f3f3ef;
+  --surface-3: #eaeae5;
+  --surface-hover: rgba(20, 20, 20, 0.035);
+  --input-bg: #ffffff;
+
+  --border: #e7e7e2;
+  --border-strong: #d8d8d2;
+  --border-accent: rgba(20, 20, 20, 0.22);
+
+  --text: #171717;
+  --text-2: #5f5f59;
+  --text-3: #97978e;
+  --text-inverse: #ffffff;
+
+  --accent: #2f5bff;
+  --accent-strong: #2449d8;
+  --accent-2: #6a45e8;
+  --accent-soft: rgba(47, 91, 255, 0.085);
+  --accent-softer: rgba(47, 91, 255, 0.04);
+  --accent-glow: rgba(47, 91, 255, 0.16);
+
+  --success: #147a52;
+  --success-soft: rgba(20, 122, 82, 0.085);
+  --warning: #946000;
+  --warning-soft: rgba(148, 96, 0, 0.085);
+  --danger: #c3374b;
+  --danger-soft: rgba(195, 55, 75, 0.075);
+  --info: #1565a8;
+  --info-soft: rgba(21, 101, 168, 0.075);
+  --violet: #7038d4;
+  --violet-soft: rgba(112, 56, 212, 0.075);
+
+  --switch-bg: #dadad4;
+  --scroll-thumb: rgba(20, 20, 20, 0.16);
+  --selection: rgba(47, 91, 255, 0.18);
+
+  --shadow-card: 0 1px 2px rgba(20, 20, 20, 0.035), 0 10px 28px rgba(20, 20, 20, 0.028);
+  --shadow-pop: 0 24px 64px rgba(20, 20, 20, 0.16);
+  --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --console-bg: #161616;
+  --console-text: #d0d0ca;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --bg: #131312;
+  --bg-2: #171716;
+  --surface: #1c1c1b;
+  --surface-solid: #1c1c1b;
+  --surface-strong: rgba(28, 28, 27, 0.96);
+  --surface-2: #232322;
+  --surface-3: #2b2b29;
+  --surface-hover: rgba(255, 255, 255, 0.04);
+  --input-bg: #202020;
+
+  --border: #2d2d2a;
+  --border-strong: #3c3c38;
+  --border-accent: rgba(255, 255, 255, 0.24);
+
+  --text: #f1f1ed;
+  --text-2: #a5a59d;
+  --text-3: #74746c;
+  --text-inverse: #141414;
+
+  --accent: #8da4ff;
+  --accent-strong: #a9baff;
+  --accent-2: #b18dff;
+  --accent-soft: rgba(141, 164, 255, 0.1);
+  --accent-softer: rgba(141, 164, 255, 0.05);
+  --accent-glow: rgba(141, 164, 255, 0.18);
+
+  --success: #65d6a4;
+  --success-soft: rgba(101, 214, 164, 0.09);
+  --warning: #edc06a;
+  --warning-soft: rgba(237, 192, 106, 0.09);
+  --danger: #ff8a9b;
+  --danger-soft: rgba(255, 138, 155, 0.09);
+  --info: #7cc4f5;
+  --info-soft: rgba(124, 196, 245, 0.09);
+  --violet: #c2a3ff;
+  --violet-soft: rgba(194, 163, 255, 0.09);
+
+  --switch-bg: #3c3c38;
+  --scroll-thumb: rgba(255, 255, 255, 0.15);
+  --selection: rgba(141, 164, 255, 0.25);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.5);
+  --inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.035);
+
+  --console-bg: #101010;
+  --console-text: #c9c9c3;
+
+  --btn-primary-bg: #f1f1ed;
+  --btn-primary-text: #141414;
+  --btn-primary-hover: #ffffff;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--selection);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+code,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+}
+
+code {
+  font-size: 0.94em;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin: 0;
+}
+
+svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-3);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+.rotate-180 {
+  transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

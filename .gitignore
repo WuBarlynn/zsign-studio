@@ -1,0 +1,10 @@
+node_modules/
+out/
+release/
+dist/
+.build/
+resources/bin/
+.DS_Store
+**/.DS_Store
+*.log
+*.tsbuildinfo

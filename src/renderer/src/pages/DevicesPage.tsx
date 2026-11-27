@@ -1,0 +1,470 @@
+import React, { useMemo, useState } from 'react'
+import {
+  AlertTriangle,
+  Download,
+  FolderOpen,
+  KeyRound,
+  Link2,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Usb,
+  Wifi
+} from 'lucide-react'
+import { useStudio } from '../state/StudioContext'
+import { PageHeader } from '../components/Layout'
+import { Badge, Button, EmptyState, Field, Spinner } from '../components/ui'
+import { AppIcon } from '../components/ui'
+import { CopyButton } from '../components/CopyButton'
+import { DeviceGlyph } from '../components/DeviceGlyph'
+import { DropZone } from '../components/DropZone'
+import { JobProgress } from '../components/JobProgress'
+import { Modal } from '../components/Modal'
+import { formatBytes, formatDateTime } from '../lib/format'
+import type { IosDevice, IpaInfo } from '@shared/types'
+
+function connectionIcon(connection: IosDevice['connection']): React.ReactNode {
+  if (connection === 'Network') return <Wifi size={13} />
+  if (connection === 'USB') return <Usb size={13} />
+  return <Link2 size={13} />
+}
+
+export function DevicesPage(): React.JSX.Element {
+  const {
+    devices,
+    devicesError,
+    loading,
+    refreshDevices,
+    refreshPairing,
+    pairing,
+    env,
+    setRoute,
+    activeJob,
+    jobLogs,
+    pair,
+    enableWifi,
+    startInstall,
+    cancelActiveJob,
+    clearJob,
+    pushToast
+  } = useStudio()
+
+  const [installTarget, setInstallTarget] = useState<IosDevice | null>(null)
+  const [installIpaPath, setInstallIpaPath] = useState('')
+  const [installInfo, setInstallInfo] = useState<IpaInfo | null>(null)
+  const [installIpaLoading, setInstallIpaLoading] = useState(false)
+  const [installError, setInstallError] = useState<string | null>(null)
+  const [installJobId, setInstallJobId] = useState<string | null>(null)
+
+  const usbmuxStatus = env?.items.find((item) => item.key === 'usbmux')
+  const installJob =
+    activeJob && activeJob.kind === 'install' && activeJob.jobId === installJobId ? activeJob : null
+  const inlineJob =
+    activeJob && (activeJob.kind === 'pair' || activeJob.kind === 'wifi' || (activeJob.kind === 'install' && !installTarget))
+      ? activeJob
+      : null
+
+  const pairingByUdid = useMemo(() => {
+    const map = new Map<string, (typeof pairing)[number]>()
+    for (const record of pairing) map.set(record.udid, record)
+    return map
+  }, [pairing])
+
+  const openInstall = (device: IosDevice): void => {
+    setInstallTarget(device)
+    setInstallError(null)
+    setInstallJobId(null)
+    const lastOutput = activeJob?.kind === 'sign' ? activeJob.result?.outputPath : undefined
+    if (lastOutput) {
+      setInstallIpaPath(lastOutput)
+      void inspectInstallIpa(lastOutput)
+    } else if (installIpaPath) {
+      void inspectInstallIpa(installIpaPath)
+    } else {
+      setInstallInfo(null)
+    }
+  }
+
+  const closeInstall = (): void => {
+    if (installJob?.status === 'running') return
+    setInstallTarget(null)
+    setInstallJobId(null)
+    setInstallError(null)
+  }
+
+  const inspectInstallIpa = async (path: string): Promise<void> => {
+    setInstallIpaLoading(true)
+    setInstallError(null)
+    try {
+      const info = await window.studio.ipa.inspect(path)
+      setInstallInfo(info)
+      setInstallIpaPath(path)
+    } catch (err) {
+      setInstallInfo(null)
+      setInstallError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setInstallIpaLoading(false)
+    }
+  }
+
+  const pickInstallIpa = async (): Promise<void> => {
+    const path = await window.studio.ipa.pick()
+    if (path) await inspectInstallIpa(path)
+  }
+
+  const beginInstall = async (): Promise<void> => {
+    if (!installTarget || !installIpaPath) {
+      setInstallError('请先选择要安装的 IPA')
+      return
+    }
+    const job = await startInstall({
+      ipaPath: installIpaPath,
+      udid: installTarget.udid,
+      connection: installTarget.connection,
+      productVersion: installTarget.productVersion
+    })
+    if (job) setInstallJobId(job.jobId)
+  }
+
+  const handlePair = async (device: IosDevice): Promise<void> => {
+    await pair(device.udid, device.connection)
+  }
+
+  const handleWifi = async (device: IosDevice): Promise<void> => {
+    await enableWifi(device.udid, device.connection)
+  }
+
+  const exportPair = async (udid: string): Promise<void> => {
+    try {
+      const destination = await window.studio.pairing.exportRecord(udid)
+      if (destination) pushToast('success', '配对文件已导出', destination)
+    } catch (err) {
+      pushToast('error', '导出配对文件失败', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const backupPair = async (udid: string): Promise<void> => {
+    try {
+      await window.studio.pairing.backup(udid)
+      pushToast('success', '配对文件已保存到配对库')
+      await refreshPairing()
+    } catch (err) {
+      pushToast('error', '保存配对文件失败', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <div className="page">
+      <PageHeader
+        kicker="DEVICES"
+        title="设备"
+        description="管理 USB / Wi-Fi 设备，配对并安装已签名的 IPA。"
+        actions={
+          <>
+            <Button variant="ghost" icon={<KeyRound size={16} />} onClick={() => setRoute('pairing')}>
+              配对文件
+            </Button>
+            <Button
+              variant="subtle"
+              icon={<RefreshCw size={16} className={loading.devices ? 'spin' : ''} />}
+              onClick={() => void refreshDevices()}
+              loading={loading.devices}
+            >
+              刷新
+            </Button>
+          </>
+        }
+      />
+
+      {usbmuxStatus && !usbmuxStatus.ok ? (
+        <div className="banner banner-danger">
+          <AlertTriangle size={18} />
+          <div>
+            <div className="banner-title">设备通道不可用</div>
+            <div className="banner-text">{usbmuxStatus.detail}</div>
+            {usbmuxStatus.hint ? <div className="banner-hint">{usbmuxStatus.hint}</div> : null}
+          </div>
+          <Button size="sm" variant="subtle" onClick={() => setRoute('settings')}>
+            查看诊断
+          </Button>
+        </div>
+      ) : devicesError ? (
+        <div className="banner banner-warn">
+          <AlertTriangle size={18} />
+          <div>
+            <div className="banner-title">无法读取设备列表</div>
+            <div className="banner-text">{devicesError}</div>
+          </div>
+        </div>
+      ) : null}
+
+      {inlineJob ? (
+        <JobProgress
+          job={inlineJob}
+          logs={jobLogs}
+          onCancel={() => void cancelActiveJob()}
+          onDismiss={clearJob}
+        />
+      ) : null}
+
+      {devices.length === 0 ? (
+        <div className="card">
+          <EmptyState
+            icon={<Smartphone size={34} />}
+            title="还没有发现设备"
+            description="用数据线连接 iPhone / iPad 并解锁，或在设备上开启 Wi-Fi 同步，让设备与电脑处于同一局域网。"
+            actions={
+              <>
+                <Button variant="primary" icon={<RefreshCw size={16} />} onClick={() => void refreshDevices()} loading={loading.devices}>
+                  重新扫描
+                </Button>
+                <Button variant="ghost" icon={<KeyRound size={16} />} onClick={() => setRoute('pairing')}>
+                  导入配对文件
+                </Button>
+              </>
+            }
+          />
+          <div className="device-steps">
+            <div className="device-step">
+              <span className="device-step-num">1</span>
+              <div>
+                <div className="device-step-title">USB 连接并信任</div>
+                <div className="device-step-text">插入数据线，在设备上点击“信任此电脑”。</div>
+              </div>
+            </div>
+            <div className="device-step">
+              <span className="device-step-num">2</span>
+              <div>
+                <div className="device-step-title">配对设备</div>
+                <div className="device-step-text">在设备卡片上点击“配对”，配对文件会自动保存。</div>
+              </div>
+            </div>
+            <div className="device-step">
+              <span className="device-step-num">3</span>
+              <div>
+                <div className="device-step-title">开启无线安装</div>
+                <div className="device-step-text">点击“开启无线”后拔掉数据线，即可通过 Wi-Fi 安装。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="device-grid">
+            {devices.map((device) => {
+              const record = pairingByUdid.get(device.udid)
+              return (
+                <section key={device.udid} className="card device-card">
+                  <div className="device-card-head">
+                    <div className="device-card-title">
+                      <DeviceGlyph deviceClass={device.deviceClass} size={24} />
+                      <div>
+                        <h3>{device.name}</h3>
+                        <p>
+                          {device.modelName} · iOS {device.productVersion || '—'}
+                          {device.buildVersion ? ` (${device.buildVersion})` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <Badge variant={device.connection === 'Network' ? 'info' : device.connection === 'USB' ? 'success' : 'outline'} icon={connectionIcon(device.connection)}>
+                      {device.connection === 'Network' ? 'Wi-Fi' : device.connection === 'USB' ? 'USB' : '未知连接'}
+                    </Badge>
+                  </div>
+
+                  <div className="device-udid">
+                    <span className="udid-label">UDID</span>
+                    <code title={device.udid}>{device.udid}</code>
+                    <CopyButton value={device.udid} />
+                  </div>
+
+                  <div className="device-badges">
+                    {record ? (
+                      <Badge variant={record.backedUp ? 'success' : 'outline'} icon={<ShieldCheck size={13} />}>
+                        {record.backedUp ? '配对文件已保存' : '已配对'}
+                      </Badge>
+                    ) : (
+                      <Badge variant="warning" icon={<KeyRound size={13} />}>
+                        未发现配对文件
+                      </Badge>
+                    )}
+                    {record ? (
+                      <span className="muted-small">更新于 {formatDateTime(record.modifiedAt)}</span>
+                    ) : null}
+                  </div>
+
+                  <div className="device-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Download size={15} />}
+                      onClick={() => openInstall(device)}
+                    >
+                      安装 IPA
+                    </Button>
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      icon={<KeyRound size={15} />}
+                      onClick={() => void handlePair(device)}
+                      disabled={device.connection !== 'USB' || Boolean(record)}
+                      title={
+                        record
+                          ? '该设备已有配对记录'
+                          : device.connection !== 'USB'
+                            ? '请先用 USB 数据线连接设备'
+                            : '与设备配对'
+                      }
+                    >
+                      {record ? '已配对' : '配对'}
+                    </Button>
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      icon={<Wifi size={15} />}
+                      onClick={() => void handleWifi(device)}
+                      disabled={device.connection !== 'USB'}
+                      title={device.connection === 'USB' ? '开启无线连接' : '请先用 USB 数据线连接设备'}
+                    >
+                      开启无线
+                    </Button>
+                    {record ? (
+                      <>
+                        <Button size="sm" variant="ghost" icon={<FolderOpen size={15} />} onClick={() => void exportPair(device.udid)}>
+                          导出配对
+                        </Button>
+                        {!record.backedUp ? (
+                          <Button size="sm" variant="ghost" onClick={() => void backupPair(device.udid)}>
+                            保存到配对库
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : null}
+                    {device.connection !== 'USB' ? (
+                      <div className="device-action-hint">配对和开启无线需要先用 USB 数据线连接设备。</div>
+                    ) : null}
+                  </div>
+                </section>
+              )
+            })}
+          </div>
+
+          <div className="hint-panel">
+            <div className="hint-icon">
+              <Wifi size={18} />
+            </div>
+            <div>
+              <div className="hint-title">iOS 17+ 无线安装</div>
+              <div className="hint-text">
+                先用 USB 完成配对并点击「开启无线」，然后拔掉数据线并确保设备与电脑在同一 Wi-Fi。安装时应用会自动尝试
+                Wi-Fi 直连、macOS 原生隧道和流式安装等通道。
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      <Modal
+        open={Boolean(installTarget)}
+        title={installTarget ? `安装 IPA 到 ${installTarget.name}` : '安装 IPA'}
+        description={
+          installTarget
+            ? `${installTarget.modelName} · iOS ${installTarget.productVersion || '—'} · ${
+                installTarget.connection === 'Network' ? 'Wi-Fi' : 'USB'
+              }`
+            : undefined
+        }
+        onClose={closeInstall}
+        width={660}
+        dismissible={installJob?.status !== 'running'}
+        footer={
+          <>
+            <Button variant="ghost" onClick={closeInstall} disabled={installJob?.status === 'running'}>
+              关闭
+            </Button>
+            {installJob?.status === 'running' ? (
+              <Button variant="ghost" onClick={() => void cancelActiveJob()}>
+                取消安装
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                icon={<Download size={16} />}
+                onClick={() => void beginInstall()}
+                disabled={!installIpaPath}
+              >
+                {installJob ? '重新安装' : '开始安装'}
+              </Button>
+            )}
+          </>
+        }
+      >
+        {installJob ? (
+          <JobProgress
+            job={installJob}
+            logs={jobLogs}
+            onCancel={() => void cancelActiveJob()}
+            onDismiss={() => {
+              setInstallJobId(null)
+              setInstallTarget(null)
+            }}
+          />
+        ) : (
+          <div className="install-form">
+            <DropZone
+              accept={['ipa']}
+              onPaths={(paths) => void inspectInstallIpa(paths[0])}
+              onClick={() => void pickInstallIpa()}
+              className="install-drop"
+            >
+              {installIpaLoading ? (
+                <div className="install-loading">
+                  <Spinner />
+                  <span>正在解析 IPA…</span>
+                </div>
+              ) : installInfo ? (
+                <div className="install-file">
+                  <AppIcon src={installInfo.iconDataUrl} name={installInfo.name} size={52} />
+                  <div className="install-file-copy">
+                    <div className="install-file-name">{installInfo.name}</div>
+                    <div className="install-file-meta">
+                      {installInfo.bundleId} · {installInfo.version} · {formatBytes(installInfo.size)}
+                    </div>
+                    <div className="install-file-path" title={installInfo.path}>
+                      {installInfo.path}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="install-placeholder">
+                  <FolderOpen size={26} />
+                  <div>
+                    <div className="install-placeholder-title">拖入已签名的 IPA</div>
+                    <div className="install-placeholder-sub">或点击选择文件</div>
+                  </div>
+                </div>
+              )}
+            </DropZone>
+
+            {installInfo ? (
+              <Field label="安装包" hint="请确认该 IPA 已使用有效的证书与描述文件签名">
+                <div className="readonly-box mono">{installInfo.fileName}</div>
+              </Field>
+            ) : null}
+
+            {installError ? (
+              <div className="inline-warning">
+                <AlertTriangle size={14} />
+                {installError}
+              </div>
+            ) : (
+              <div className="install-note">
+                <ShieldCheck size={15} />
+                安装过程会自动尝试 USB / Wi-Fi / 流式通道；iOS 17+ 需要设备已配对并开启无线连接。
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+    </div>
+  )
+}

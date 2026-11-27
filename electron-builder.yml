@@ -1,0 +1,51 @@
+appId: studio.zsign.app
+productName: ZSign Studio
+copyright: Copyright © 2026 ZSign Studio
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+
+extraResources:
+  - from: resources/bin
+    to: bin
+  - from: resources/icon.png
+    to: icon.png
+
+asar: true
+
+mac:
+  category: public.app-category.developer-tools
+  icon: resources/icon.png
+  identity: '-'
+  hardenedRuntime: false
+  target:
+    - target: dmg
+    - target: zip
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+win:
+  icon: resources/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+
+linux:
+  icon: resources/icon.png
+  category: Development
+  target:
+    - AppImage
+    - deb
+  artifactName: ${productName}-${version}-${arch}.${ext}

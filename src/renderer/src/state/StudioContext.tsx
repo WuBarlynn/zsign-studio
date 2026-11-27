@@ -1,0 +1,464 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
+import type {
+  AppMeta,
+  CertAsset,
+  DeviceConnection,
+  EnvStatus,
+  InstallRequest,
+  IosDevice,
+  IpaInfo,
+  JobLogLine,
+  JobState,
+  PairingRecordFile,
+  SignOptions,
+  StudioSettings
+} from '@shared/types'
+
+export type Route = 'sign' | 'devices' | 'certs' | 'pairing' | 'settings'
+
+export interface ToastItem {
+  id: string
+  kind: 'success' | 'error' | 'info' | 'warning'
+  title: string
+  message?: string
+}
+
+export interface CertImportSeed {
+  p12Path?: string
+  profilePath?: string
+}
+
+interface StudioContextValue {
+  meta: AppMeta | null
+  settings: StudioSettings | null
+  env: EnvStatus | null
+  certs: CertAsset[]
+  pairing: PairingRecordFile[]
+  devices: IosDevice[]
+  devicesError?: string
+  loading: {
+    boot: boolean
+    certs: boolean
+    pairing: boolean
+    devices: boolean
+    env: boolean
+    ipa: boolean
+  }
+  route: Route
+  setRoute: (route: Route) => void
+  activeCert: CertAsset | undefined
+  selectedIpa: IpaInfo | null
+  outputPath: string
+  setOutputPath: (value: string) => void
+  openIpa: (path: string) => Promise<IpaInfo | null>
+  clearIpa: () => void
+  refreshCerts: () => Promise<void>
+  refreshPairing: () => Promise<void>
+  refreshDevices: (silent?: boolean) => Promise<void>
+  refreshEnv: () => Promise<void>
+  updateSettings: (patch: Partial<StudioSettings>) => Promise<void>
+  activeJob: JobState | null
+  jobLogs: JobLogLine[]
+  startSign: (options: SignOptions) => Promise<JobState | null>
+  startInstall: (request: InstallRequest) => Promise<JobState | null>
+  pair: (udid: string, connection?: DeviceConnection) => Promise<JobState | null>
+  enableWifi: (udid: string, connection?: DeviceConnection) => Promise<JobState | null>
+  cancelActiveJob: () => Promise<void>
+  clearJob: () => void
+  certImportSeed: CertImportSeed | null
+  setCertImportSeed: (seed: CertImportSeed | null) => void
+  toasts: ToastItem[]
+  pushToast: (kind: ToastItem['kind'], title: string, message?: string) => void
+  dismissToast: (id: string) => void
+}
+
+const StudioContext = createContext<StudioContextValue | null>(null)
+
+const MAX_JOB_LOG_LINES = 1500
+const DEVICE_POLL_INTERVAL = 4500
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+export function StudioProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const [meta, setMeta] = useState<AppMeta | null>(null)
+  const [settings, setSettings] = useState<StudioSettings | null>(null)
+  const [env, setEnv] = useState<EnvStatus | null>(null)
+  const [certs, setCerts] = useState<CertAsset[]>([])
+  const [pairing, setPairing] = useState<PairingRecordFile[]>([])
+  const [devices, setDevices] = useState<IosDevice[]>([])
+  const [devicesError, setDevicesError] = useState<string | undefined>()
+  const [route, setRoute] = useState<Route>('sign')
+  const [selectedIpa, setSelectedIpa] = useState<IpaInfo | null>(null)
+  const [outputPath, setOutputPath] = useState('')
+  const [loading, setLoading] = useState<StudioContextValue['loading']>({
+    boot: true,
+    certs: false,
+    pairing: false,
+    devices: false,
+    env: false,
+    ipa: false
+  })
+  const [activeJob, setActiveJob] = useState<JobState | null>(null)
+  const [jobLogs, setJobLogs] = useState<JobLogLine[]>([])
+  const [certImportSeed, setCertImportSeed] = useState<CertImportSeed | null>(null)
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+
+  const settingsRef = useRef<StudioSettings | null>(null)
+  const activeJobRef = useRef<JobState | null>(null)
+  const handledJobs = useRef<Set<string>>(new Set())
+  const deviceRequestInFlight = useRef(false)
+  const bootedRef = useRef(false)
+
+  useEffect(() => {
+    settingsRef.current = settings
+  }, [settings])
+
+  useEffect(() => {
+    activeJobRef.current = activeJob
+  }, [activeJob])
+
+  const pushToast = useCallback(
+    (kind: ToastItem['kind'], title: string, message?: string): void => {
+      const id = crypto.randomUUID()
+      setToasts((prev) => [...prev.slice(-4), { id, kind, title, message }])
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id))
+      }, kind === 'error' ? 7000 : 4200)
+    },
+    []
+  )
+
+  const dismissToast = useCallback((id: string): void => {
+    setToasts((prev) => prev.filter((item) => item.id !== id))
+  }, [])
+
+  const setLoadingKey = useCallback(
+    (key: keyof StudioContextValue['loading'], value: boolean): void => {
+      setLoading((prev) => ({ ...prev, [key]: value }))
+    },
+    []
+  )
+
+  const refreshCerts = useCallback(async (): Promise<void> => {
+    setLoadingKey('certs', true)
+    try {
+      setCerts(await window.studio.certs.list())
+    } catch (err) {
+      pushToast('error', '读取证书库失败', errorMessage(err))
+    } finally {
+      setLoadingKey('certs', false)
+    }
+  }, [pushToast, setLoadingKey])
+
+  const refreshPairing = useCallback(async (): Promise<void> => {
+    setLoadingKey('pairing', true)
+    try {
+      setPairing(await window.studio.pairing.list())
+    } catch (err) {
+      pushToast('error', '读取配对库失败', errorMessage(err))
+    } finally {
+      setLoadingKey('pairing', false)
+    }
+  }, [pushToast, setLoadingKey])
+
+  const refreshDevices = useCallback(async (silent = false): Promise<void> => {
+    if (deviceRequestInFlight.current) return
+    deviceRequestInFlight.current = true
+    if (!silent) setLoadingKey('devices', true)
+    try {
+      const result = await window.studio.devices.list()
+      setDevices(result.devices)
+      setDevicesError(result.error)
+    } catch (err) {
+      setDevicesError(errorMessage(err))
+    } finally {
+      deviceRequestInFlight.current = false
+      if (!silent) setLoadingKey('devices', false)
+    }
+  }, [setLoadingKey])
+
+  const refreshEnv = useCallback(async (): Promise<void> => {
+    setLoadingKey('env', true)
+    try {
+      setEnv(await window.studio.env.check())
+    } catch (err) {
+      pushToast('error', '环境检测失败', errorMessage(err))
+    } finally {
+      setLoadingKey('env', false)
+    }
+  }, [pushToast, setLoadingKey])
+
+  const updateSettings = useCallback(
+    async (patch: Partial<StudioSettings>): Promise<void> => {
+      try {
+        const next = await window.studio.settings.update(patch)
+        setSettings(next)
+      } catch (err) {
+        pushToast('error', '保存设置失败', errorMessage(err))
+      }
+    },
+    [pushToast]
+  )
+
+  const openIpa = useCallback(
+    async (path: string): Promise<IpaInfo | null> => {
+      setLoadingKey('ipa', true)
+      try {
+        const info = await window.studio.ipa.inspect(path)
+        const output = await window.studio.ipa.suggestOutput(path, info.name)
+        setSelectedIpa(info)
+        setOutputPath(output)
+        setRoute('sign')
+        pushToast('success', '已载入 IPA', info.name)
+        return info
+      } catch (err) {
+        pushToast('error', '无法读取 IPA', errorMessage(err))
+        return null
+      } finally {
+        setLoadingKey('ipa', false)
+      }
+    },
+    [pushToast, setLoadingKey]
+  )
+
+  const clearIpa = useCallback((): void => {
+    setSelectedIpa(null)
+    setOutputPath('')
+  }, [])
+
+  const beginJob = useCallback(
+    (job: JobState): JobState => {
+      setActiveJob(job)
+      setJobLogs([])
+      return job
+    },
+    []
+  )
+
+  const startSign = useCallback(
+    async (options: SignOptions): Promise<JobState | null> => {
+      try {
+        const job = await window.studio.sign.start(options)
+        beginJob(job)
+        return job
+      } catch (err) {
+        pushToast('error', '无法启动签名任务', errorMessage(err))
+        return null
+      }
+    },
+    [beginJob, pushToast]
+  )
+
+  const startInstall = useCallback(
+    async (request: InstallRequest): Promise<JobState | null> => {
+      try {
+        const job = await window.studio.devices.install(request)
+        beginJob(job)
+        return job
+      } catch (err) {
+        pushToast('error', '无法启动安装任务', errorMessage(err))
+        return null
+      }
+    },
+    [beginJob, pushToast]
+  )
+
+  const pair = useCallback(
+    async (udid: string, connection?: DeviceConnection): Promise<JobState | null> => {
+      try {
+        const job = await window.studio.devices.pair(udid, connection)
+        beginJob(job)
+        return job
+      } catch (err) {
+        pushToast('error', '无法启动配对任务', errorMessage(err))
+        return null
+      }
+    },
+    [beginJob, pushToast]
+  )
+
+  const enableWifi = useCallback(
+    async (udid: string, connection?: DeviceConnection): Promise<JobState | null> => {
+      try {
+        const job = await window.studio.devices.enableWifi(udid, connection)
+        beginJob(job)
+        return job
+      } catch (err) {
+        pushToast('error', '无法开启无线连接', errorMessage(err))
+        return null
+      }
+    },
+    [beginJob, pushToast]
+  )
+
+  const cancelActiveJob = useCallback(async (): Promise<void> => {
+    const job = activeJobRef.current
+    if (!job) return
+    await window.studio.sign.cancel(job.jobId)
+  }, [])
+
+  const clearJob = useCallback((): void => {
+    setActiveJob(null)
+    setJobLogs([])
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = window.studio.jobs.onEvent((event) => {
+      if (event.type === 'log' && event.line) {
+        setJobLogs((prev) => {
+          const next = [...prev, event.line!]
+          return next.length > MAX_JOB_LOG_LINES ? next.slice(-MAX_JOB_LOG_LINES) : next
+        })
+        return
+      }
+      if (event.type === 'state' && event.state) {
+        const state = event.state
+        setActiveJob(state)
+        if (state.status === 'running') return
+        const key = `${state.jobId}:${state.status}`
+        if (handledJobs.current.has(key)) return
+        handledJobs.current.add(key)
+
+        if (state.status === 'failed') {
+          pushToast('error', state.kind === 'sign' ? '签名失败' : state.kind === 'install' ? '安装失败' : '操作失败', state.error)
+        } else if (state.status === 'canceled') {
+          pushToast('info', '任务已取消')
+        } else if (state.status === 'success') {
+          if (state.kind === 'sign') {
+            if (state.result?.installed?.ok) {
+              pushToast('success', '签名并安装完成', state.result.installed.transport)
+            } else if (state.result?.installed && !state.result.installed.ok) {
+              pushToast('warning', '签名完成，安装失败', state.result.installed.error)
+            } else {
+              pushToast('success', '签名完成', state.result?.outputPath)
+            }
+            if (settingsRef.current?.openOutputAfterSign && state.result?.outputPath) {
+              void window.studio.ipa.reveal(state.result.outputPath)
+            }
+          } else if (state.kind === 'install') {
+            pushToast('success', '安装成功', state.result?.transport)
+          } else if (state.kind === 'pair') {
+            pushToast('success', '配对成功', '配对文件已保存到配对库')
+          } else if (state.kind === 'wifi') {
+            pushToast('success', '无线连接已开启', '断开数据线后可通过 Wi-Fi 安装')
+          }
+        }
+
+        void refreshDevices(true)
+        if (state.kind === 'pair') {
+          void refreshPairing()
+        }
+      }
+    })
+    return unsubscribe
+  }, [pushToast, refreshDevices, refreshPairing])
+
+  useEffect(() => {
+    const unsubscribe = window.studio.app.onOpenFile((filePath) => {
+      void openIpa(filePath)
+    })
+    return unsubscribe
+  }, [openIpa])
+
+  useEffect(() => {
+    if (bootedRef.current) return
+    bootedRef.current = true
+    void (async () => {
+      try {
+        const [appMeta, appSettings] = await Promise.all([
+          window.studio.app.meta(),
+          window.studio.settings.get()
+        ])
+        setMeta(appMeta)
+        setSettings(appSettings)
+      } catch (err) {
+        pushToast('error', '应用初始化失败', errorMessage(err))
+      } finally {
+        setLoadingKey('boot', false)
+      }
+      void refreshCerts()
+      void refreshPairing()
+      void refreshDevices(true)
+      void refreshEnv()
+    })()
+  }, [pushToast, refreshCerts, refreshDevices, refreshEnv, refreshPairing, setLoadingKey])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      if (activeJobRef.current?.status === 'running') return
+      void refreshDevices(true)
+    }, DEVICE_POLL_INTERVAL)
+    return () => window.clearInterval(timer)
+  }, [refreshDevices])
+
+  useEffect(() => {
+    const onFocus = (): void => {
+      void refreshDevices(true)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [refreshDevices])
+
+  const activeCert = useMemo(() => {
+    if (!certs.length) return undefined
+    return certs.find((cert) => cert.isActive) ?? certs[0]
+  }, [certs])
+
+  const value: StudioContextValue = {
+    meta,
+    settings,
+    env,
+    certs,
+    pairing,
+    devices,
+    devicesError,
+    loading,
+    route,
+    setRoute,
+    activeCert,
+    selectedIpa,
+    outputPath,
+    setOutputPath,
+    openIpa,
+    clearIpa,
+    refreshCerts,
+    refreshPairing,
+    refreshDevices,
+    refreshEnv,
+    updateSettings,
+    activeJob,
+    jobLogs,
+    startSign,
+    startInstall,
+    pair,
+    enableWifi,
+    cancelActiveJob,
+    clearJob,
+    certImportSeed,
+    setCertImportSeed,
+    toasts,
+    pushToast,
+    dismissToast
+  }
+
+  return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>
+}
+
+export function useStudio(): StudioContextValue {
+  const context = useContext(StudioContext)
+  if (!context) {
+    throw new Error('useStudio must be used inside StudioProvider')
+  }
+  return context
+}

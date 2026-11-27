@@ -1,0 +1,794 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  FileUp,
+  FolderOpen,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  Rocket,
+  ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
+  Wand2,
+  X
+} from 'lucide-react'
+import { useStudio } from '../state/StudioContext'
+import { PageHeader } from '../components/Layout'
+import { Badge, Button, EmptyState, Field, Segmented, Spinner, Switch } from '../components/ui'
+import { DropZone } from '../components/DropZone'
+import { AppIcon } from '../components/ui'
+import { DeviceGlyph } from '../components/DeviceGlyph'
+import { JobProgress } from '../components/JobProgress'
+import { CopyButton } from '../components/CopyButton'
+import {
+  connectionLabel,
+  expiryLabel,
+  expiryTone,
+  formatBytes,
+  shortUdid
+} from '../lib/format'
+
+export function SignPage(): React.JSX.Element {
+  const {
+    selectedIpa,
+    outputPath,
+    setOutputPath,
+    openIpa,
+    clearIpa,
+    loading,
+    certs,
+    activeCert,
+    devices,
+    devicesError,
+    settings,
+    activeJob,
+    jobLogs,
+    startSign,
+    startInstall,
+    cancelActiveJob,
+    clearJob,
+    updateSettings,
+    refreshDevices,
+    pushToast,
+    setRoute
+  } = useStudio()
+
+  const [mode, setMode] = useState<'cert' | 'adhoc'>('cert')
+  const [certId, setCertId] = useState(activeCert?.id ?? '')
+  const [password, setPassword] = useState('')
+  const [bundleId, setBundleId] = useState('')
+  const [bundleName, setBundleName] = useState('')
+  const [bundleVersion, setBundleVersion] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+  const [zipLevel, setZipLevel] = useState(0)
+  const [enableDocs, setEnableDocs] = useState(false)
+  const [removeExtensions, setRemoveExtensions] = useState(false)
+  const [removeWatch, setRemoveWatch] = useState(false)
+  const [removeUisd, setRemoveUisd] = useState(false)
+  const [force, setForce] = useState(false)
+  const [dylibs, setDylibs] = useState<string[]>([])
+  const [weakInject, setWeakInject] = useState(false)
+  const [injectExtensions, setInjectExtensions] = useState(false)
+  const [installAfter, setInstallAfter] = useState(false)
+  const [deviceUdid, setDeviceUdid] = useState('')
+  const [formError, setFormError] = useState<string | null>(null)
+  const [lastInstallRequested, setLastInstallRequested] = useState(false)
+
+  const modeInit = useRef(false)
+  const settingsInit = useRef(false)
+
+  useEffect(() => {
+    if (modeInit.current || loading.boot || loading.certs) return
+    modeInit.current = true
+    if (!activeCert) setMode('adhoc')
+  }, [activeCert, loading.boot, loading.certs])
+
+  useEffect(() => {
+    if (!certId && activeCert) {
+      setCertId(activeCert.id)
+      setMode('cert')
+    }
+  }, [activeCert, certId])
+
+  useEffect(() => {
+    if (!settings || settingsInit.current) return
+    settingsInit.current = true
+    setInstallAfter(settings.autoInstallAfterSign)
+    if (settings.lastDeviceUdid) setDeviceUdid(settings.lastDeviceUdid)
+  }, [settings])
+
+  useEffect(() => {
+    if (!deviceUdid && devices.length > 0) {
+      setDeviceUdid(devices[0].udid)
+    }
+  }, [devices, deviceUdid])
+
+  useEffect(() => {
+    setFormError(null)
+  }, [selectedIpa?.path, mode, certId, installAfter, deviceUdid])
+
+  const selectedCert = useMemo(
+    () => certs.find((cert) => cert.id === certId) ?? (mode === 'cert' ? activeCert : undefined),
+    [activeCert, certId, certs, mode]
+  )
+  const selectedDevice = useMemo(
+    () => devices.find((device) => device.udid === deviceUdid),
+    [deviceUdid, devices]
+  )
+
+  const busy = activeJob?.status === 'running'
+  const signJob =
+    activeJob && (activeJob.kind === 'sign' || activeJob.kind === 'install') ? activeJob : null
+  const installRequested =
+    lastInstallRequested || (signJob?.kind === 'sign' && Boolean(signJob.result?.installed))
+
+  const warnings: Array<{ tone: 'warn' | 'danger'; text: string }> = []
+  if (mode === 'cert') {
+    if (!selectedCert) {
+      warnings.push({ tone: 'warn', text: '还没有可用证书，请先导入证书或切换到 Ad-hoc 模式。' })
+    } else {
+      if (expiryTone(selectedCert.notAfter) === 'danger') {
+        warnings.push({ tone: 'danger', text: `签名证书已于 ${selectedCert.notAfter?.slice(0, 10)} 过期。` })
+      }
+      if (expiryTone(selectedCert.profile.expiresAt) === 'danger') {
+        warnings.push({ tone: 'danger', text: '描述文件已过期，签名后可能无法安装。' })
+      }
+      if (
+        selectedCert.teamId &&
+        selectedCert.profile.teamId &&
+        selectedCert.teamId !== selectedCert.profile.teamId
+      ) {
+        warnings.push({ tone: 'warn', text: '证书 Team ID 与描述文件不一致，签名可能失败。' })
+      }
+      if (selectedCert.requiresPassword && !selectedCert.hasStoredPassword && !password) {
+        warnings.push({ tone: 'warn', text: '该证书受密码保护，请填写证书密码。' })
+      }
+    }
+  }
+  if (installAfter && !selectedDevice) {
+    warnings.push({ tone: 'warn', text: '已开启签名后安装，但没有选择已连接的设备。' })
+  }
+
+  const pickIpa = async (): Promise<void> => {
+    const path = await window.studio.ipa.pick()
+    if (path) await openIpa(path)
+  }
+
+  const handleDrop = async (paths: string[]): Promise<void> => {
+    if (paths[0]) await openIpa(paths[0])
+  }
+
+  const handleStart = async (): Promise<void> => {
+    setFormError(null)
+    if (!selectedIpa) {
+      setFormError('请先载入 IPA 文件')
+      return
+    }
+    if (!outputPath.trim() || !outputPath.toLowerCase().endsWith('.ipa')) {
+      setFormError('请设置有效的输出路径（.ipa）')
+      return
+    }
+    if (mode === 'cert') {
+      if (!selectedCert) {
+        setFormError('请选择签名证书，或切换到 Ad-hoc 模式')
+        return
+      }
+      if (selectedCert.requiresPassword && !selectedCert.hasStoredPassword && !password.trim()) {
+        setFormError('请输入证书密码')
+        return
+      }
+    }
+    if (installAfter && !selectedDevice) {
+      setFormError('请选择一个已连接的设备，或关闭“签名后安装”')
+      return
+    }
+
+    if (settings) {
+      void updateSettings({
+        lastDeviceUdid: deviceUdid || undefined,
+        autoInstallAfterSign: installAfter
+      })
+    }
+
+    const installRequestedNow = installAfter && Boolean(selectedDevice)
+    setLastInstallRequested(installRequestedNow)
+
+    const job = await startSign({
+      ipaPath: selectedIpa.path,
+      outputPath,
+      certId: mode === 'cert' ? selectedCert?.id : undefined,
+      password: mode === 'cert' ? password.trim() || undefined : undefined,
+      adhoc: mode === 'adhoc',
+      bundleId: bundleId.trim() || undefined,
+      bundleName: bundleName.trim() || undefined,
+      bundleVersion: bundleVersion.trim() || undefined,
+      zipLevel,
+      enableDocuments: enableDocs,
+      removeExtensions,
+      removeWatch,
+      removeUISupportedDevices: removeUisd,
+      force,
+      dylibs,
+      weakInject,
+      injectExtensions,
+      installAfterSign: installRequestedNow,
+      installDeviceUdid: installRequestedNow ? selectedDevice?.udid : undefined,
+      installDeviceConnection: installRequestedNow ? selectedDevice?.connection : undefined,
+      installDeviceVersion: installRequestedNow ? selectedDevice?.productVersion : undefined,
+      keepTemp: false
+    })
+    if (!job) {
+      pushToast('error', '签名任务启动失败')
+    }
+  }
+
+  const retryInstall = async (): Promise<void> => {
+    const output = signJob?.result?.outputPath
+    if (!output || !selectedDevice) return
+    await startInstall({
+      ipaPath: output,
+      udid: selectedDevice.udid,
+      connection: selectedDevice.connection,
+      productVersion: selectedDevice.productVersion
+    })
+  }
+
+  const chooseOutput = async (): Promise<void> => {
+    const selected = await window.studio.sign.pickOutput(outputPath || `${selectedIpa?.name ?? 'App'}-signed.ipa`)
+    if (selected) setOutputPath(selected)
+  }
+
+  const addDylibs = async (): Promise<void> => {
+    const paths = await window.studio.sign.pickDylibs()
+    if (paths.length) {
+      setDylibs((prev) => Array.from(new Set([...prev, ...paths])))
+    }
+  }
+
+  if (!selectedIpa) {
+    return (
+      <div className="page">
+        <PageHeader
+          kicker="SIGN"
+          title="签名"
+          description="拖入 IPA，选择证书，一键完成重签名并安装到 iPhone / iPad。"
+          actions={
+            <Button variant="primary" icon={<FolderOpen size={15} />} onClick={() => void pickIpa()}>
+              选择 IPA
+            </Button>
+          }
+        />
+
+        <div className="sign-empty-grid">
+          <DropZone accept={['ipa']} onPaths={(paths) => void handleDrop(paths)} onClick={() => void pickIpa()} className="hero-dropzone">
+            <div className="hero-drop">
+              <div className="hero-orb">
+                {loading.ipa ? <Spinner /> : <FileUp size={34} />}
+              </div>
+              <h2>{loading.ipa ? '正在解析 IPA…' : '把 IPA 拖到这里'}</h2>
+              <p>或点击选择文件。载入后可以配置证书、Bundle ID、注入 dylib，并直接安装到已连接设备。</p>
+            </div>
+          </DropZone>
+
+          <div className="sign-empty-side">
+            <div className="card quick-card">
+              <div className="quick-card-head">
+                <span className="quick-icon">
+                  <ShieldCheck size={18} />
+                </span>
+                <div>
+                  <div className="quick-title">当前证书</div>
+                  <div className="quick-sub">默认签名身份</div>
+                </div>
+              </div>
+              {activeCert ? (
+                <div className="quick-body">
+                  <div className="quick-name">{activeCert.displayName}</div>
+                  <div className="quick-meta">{activeCert.profile.name || activeCert.commonName}</div>
+                  <div className="quick-row">
+                    <Badge variant={expiryTone(activeCert.notAfter) === 'danger' ? 'danger' : 'outline'}>
+                      {expiryLabel(activeCert.notAfter)}
+                    </Badge>
+                    <Badge variant="info">{activeCert.teamId ?? '未知团队'}</Badge>
+                  </div>
+                </div>
+              ) : (
+                <div className="quick-body">
+                  <div className="quick-meta">还没有导入证书</div>
+                  <Button size="sm" variant="subtle" onClick={() => setRoute('certs')}>
+                    去导入证书
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <div className="card quick-card">
+              <div className="quick-card-head">
+                <span className="quick-icon quick-icon-green">
+                  <Smartphone size={18} />
+                </span>
+                <div>
+                  <div className="quick-title">已连接设备</div>
+                  <div className="quick-sub">USB 或同一 Wi-Fi 下的设备</div>
+                </div>
+              </div>
+              <div className="quick-body">
+                {devices.length > 0 ? (
+                  devices.slice(0, 3).map((device) => (
+                    <div key={device.udid} className="quick-device">
+                      <span className="quick-device-dot" />
+                      <span className="quick-device-name">{device.name}</span>
+                      <span className="quick-device-meta">
+                        iOS {device.productVersion || '—'} · {connectionLabel(device.connection)}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="quick-meta">{devicesError ? '设备通道不可用' : '未检测到设备'}</div>
+                )}
+                <div className="quick-actions">
+                  <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} onClick={() => void refreshDevices()} loading={loading.devices}>
+                    刷新
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setRoute('devices')}>
+                    设备管理
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="page">
+      <PageHeader
+        kicker="SIGN"
+        title="签名"
+        description="配置签名身份与安装选项，然后开始重签名。"
+        actions={
+          <>
+            <Button
+              variant="subtle"
+              icon={<FolderOpen size={15} />}
+              onClick={() => void pickIpa()}
+              disabled={busy}
+            >
+              更换 IPA
+            </Button>
+            <Button
+              variant="primary"
+              icon={installAfter ? <Rocket size={15} /> : <Wand2 size={15} />}
+              loading={busy}
+              onClick={() => void handleStart()}
+            >
+              {installAfter ? '签名并安装' : '开始签名'}
+            </Button>
+          </>
+        }
+      />
+
+      <div className="sign-layout">
+        <div className="sign-main">
+          {formError ? (
+            <div className="banner banner-danger form-banner">
+              <AlertTriangle size={16} />
+              <div>{formError}</div>
+            </div>
+          ) : null}
+
+          {signJob ? (
+            <JobProgress
+              job={signJob}
+              logs={jobLogs}
+              installRequested={installRequested}
+              onCancel={() => void cancelActiveJob()}
+              onDismiss={clearJob}
+            >
+              {signJob.status === 'success' && signJob.result?.outputPath ? (
+                <div className="result-strip">
+                  <div className="result-main">
+                    <CheckCircle2 size={18} />
+                    <div>
+                      <div className="result-title">输出文件已生成</div>
+                      <div className="result-path" title={signJob.result.outputPath}>
+                        {signJob.result.outputPath}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="result-actions">
+                    {signJob.result.installed?.ok ? (
+                      <Badge variant="success">已安装 · {signJob.result.installed.transport}</Badge>
+                    ) : signJob.result.installed && !signJob.result.installed.ok && selectedDevice ? (
+                      <Button size="sm" variant="subtle" onClick={() => void retryInstall()} disabled={busy}>
+                        重试安装
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="subtle"
+                      onClick={() => void window.studio.ipa.reveal(signJob.result!.outputPath!)}
+                    >
+                      在文件夹中显示
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        clearJob()
+                        clearIpa()
+                      }}
+                    >
+                      再签一个
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </JobProgress>
+          ) : null}
+
+          <section className="card app-card">
+            <div className="app-card-main">
+              <AppIcon src={selectedIpa.iconDataUrl} name={selectedIpa.name} size={66} />
+              <div className="app-card-copy">
+                <div className="app-card-title-row">
+                  <h2>{selectedIpa.name}</h2>
+                  <Badge variant="outline">{selectedIpa.version}</Badge>
+                  {selectedIpa.build !== selectedIpa.version ? (
+                    <Badge variant="default">Build {selectedIpa.build}</Badge>
+                  ) : null}
+                </div>
+                <div className="bundle-id-row">
+                  <code>{selectedIpa.bundleId}</code>
+                  <CopyButton value={selectedIpa.bundleId} />
+                </div>
+                <div className="app-card-meta">
+                  <span>{formatBytes(selectedIpa.size)}</span>
+                  <span className="dot-sep" />
+                  <span>{selectedIpa.fileName}</span>
+                  {selectedIpa.minOs ? (
+                    <>
+                      <span className="dot-sep" />
+                      <span>最低 iOS {selectedIpa.minOs}</span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            <div className="app-card-actions">
+              <Button size="sm" variant="ghost" icon={<FolderOpen size={15} />} onClick={() => void window.studio.ipa.reveal(selectedIpa.path)}>
+                显示文件
+              </Button>
+              <Button size="sm" variant="ghost" icon={<X size={15} />} onClick={clearIpa} disabled={busy}>
+                移除
+              </Button>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <h2>签名方式</h2>
+                <p>使用 p12 证书与 mobileprovision 描述文件，或仅做 Ad-hoc 签名。</p>
+              </div>
+              <Segmented
+                value={mode}
+                onChange={setMode}
+                options={[
+                  { value: 'cert', label: '证书签名', icon: <ShieldCheck size={14} /> },
+                  { value: 'adhoc', label: 'Ad-hoc', icon: <KeyRound size={14} /> }
+                ]}
+              />
+            </div>
+
+            {mode === 'cert' ? (
+              certs.length === 0 ? (
+                <div className="inline-empty">
+                  <div>
+                    <div className="inline-empty-title">还没有可用证书</div>
+                    <div className="inline-empty-sub">导入 .p12 证书与 .mobileprovision 描述文件后即可签名。</div>
+                  </div>
+                  <Button size="sm" variant="primary" onClick={() => setRoute('certs')}>
+                    去导入证书
+                  </Button>
+                </div>
+              ) : (
+                <div className="form-grid">
+                  <Field label="签名证书" required hint="可在「证书」页面管理多个签名身份">
+                    <select className="input select" value={selectedCert?.id ?? ''} onChange={(event) => setCertId(event.target.value)}>
+                      {certs.map((cert) => (
+                        <option key={cert.id} value={cert.id}>
+                          {cert.displayName} · {cert.teamId ?? '未知团队'}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {selectedCert ? (
+                    <Field label="描述文件" hint={selectedCert.profile.uuid ? `UUID ${selectedCert.profile.uuid}` : undefined}>
+                      <div className="readonly-box">{selectedCert.profile.name || '未命名描述文件'}</div>
+                    </Field>
+                  ) : null}
+                  {selectedCert && (selectedCert.requiresPassword || selectedCert.hasStoredPassword) ? (
+                    <Field
+                      label="证书密码"
+                      hint={
+                        selectedCert.hasStoredPassword
+                          ? '密码已使用系统安全存储保存，留空即可'
+                          : '该 .p12 受密码保护'
+                      }
+                      required={selectedCert.requiresPassword && !selectedCert.hasStoredPassword}
+                    >
+                      <input
+                        className="input"
+                        type="password"
+                        value={password}
+                        placeholder={selectedCert.hasStoredPassword ? '••••••••（已保存）' : '输入证书密码'}
+                        onChange={(event) => setPassword(event.target.value)}
+                        autoComplete="off"
+                      />
+                    </Field>
+                  ) : null}
+                  {selectedCert ? (
+                    <div className="cert-inline-meta">
+                      <Badge variant={expiryTone(selectedCert.notAfter) === 'danger' ? 'danger' : expiryTone(selectedCert.notAfter) === 'warn' ? 'warning' : 'success'}>
+                        证书 {expiryLabel(selectedCert.notAfter)}
+                      </Badge>
+                      <Badge variant={expiryTone(selectedCert.profile.expiresAt) === 'danger' ? 'danger' : 'outline'}>
+                        描述文件 {expiryLabel(selectedCert.profile.expiresAt)}
+                      </Badge>
+                      {selectedCert.profile.getTaskAllow ? <Badge variant="info">开发版</Badge> : null}
+                      {selectedCert.profile.provisionsAllDevices ? <Badge variant="violet">全设备</Badge> : null}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            ) : (
+              <div className="info-panel">
+                <KeyRound size={18} />
+                <div>
+                  <div className="info-title">Ad-hoc 签名</div>
+                  <div className="info-text">
+                    不需要证书与描述文件，适用于越狱设备、TrollStore 或本机调试。未越狱的普通 iOS 设备无法直接安装 Ad-hoc 签名包。
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <div className="section-head">
+              <div>
+                <h2>输出与覆盖项</h2>
+                <p>留空则保留 IPA 原有信息。</p>
+              </div>
+            </div>
+            <div className="form-grid form-grid-2">
+              <Field label="Bundle Identifier" hint="留空保留原 Bundle ID">
+                <input
+                  className="input"
+                  value={bundleId}
+                  placeholder={selectedIpa.bundleId}
+                  onChange={(event) => setBundleId(event.target.value)}
+                  spellCheck={false}
+                />
+              </Field>
+              <Field label="显示名称" hint="安装到桌面后的应用名称">
+                <input
+                  className="input"
+                  value={bundleName}
+                  placeholder={selectedIpa.name}
+                  onChange={(event) => setBundleName(event.target.value)}
+                />
+              </Field>
+              <Field label="版本号" hint="CFBundleShortVersionString">
+                <input
+                  className="input"
+                  value={bundleVersion}
+                  placeholder={selectedIpa.version}
+                  onChange={(event) => setBundleVersion(event.target.value)}
+                />
+              </Field>
+              <Field label="输出文件" required hint="建议使用新的文件名，避免覆盖原始 IPA">
+                <div className="input-row">
+                  <input className="input" value={outputPath} onChange={(event) => setOutputPath(event.target.value)} />
+                  <Button variant="subtle" onClick={() => void chooseOutput()} disabled={busy}>
+                    选择
+                  </Button>
+                </div>
+              </Field>
+            </div>
+          </section>
+
+          <section className="card">
+            <button className="disclosure" onClick={() => setAdvancedOpen((value) => !value)}>
+              <span className="disclosure-left">
+                <span className="quick-icon">
+                  <SlidersHorizontal size={17} />
+                </span>
+                <span>
+                  <span className="disclosure-title">高级选项</span>
+                  <span className="disclosure-sub">Bundle 清理、dylib 注入、压缩等级</span>
+                </span>
+              </span>
+              <ChevronDown size={18} className={advancedOpen ? 'rotate-180' : ''} />
+            </button>
+
+            {advancedOpen ? (
+              <div className="advanced-body">
+                <div className="switch-grid">
+                  <Switch label="移除 App 扩展" description="删除 PlugIns / Extensions" checked={removeExtensions} onChange={setRemoveExtensions} />
+                  <Switch label="移除 Watch App" description="删除内嵌的 watchOS 应用" checked={removeWatch} onChange={setRemoveWatch} />
+                  <Switch label="移除设备限制" description="删除 UISupportedDevices" checked={removeUisd} onChange={setRemoveUisd} />
+                  <Switch label="启用文件共享" description="UIFileSharingEnabled / 文档浏览器" checked={enableDocs} onChange={setEnableDocs} />
+                  <Switch label="强制重新签名" description="忽略 .zsign_cache 缓存" checked={force} onChange={setForce} />
+                </div>
+
+                <div className="advanced-row">
+                  <Field label="压缩等级" hint="0 表示不重新压缩，9 压缩率最高">
+                    <select className="input select" value={zipLevel} onChange={(event) => setZipLevel(Number(event.target.value))}>
+                      {Array.from({ length: 10 }, (_, index) => (
+                        <option key={index} value={index}>
+                          {index === 0 ? '0 · 快速（默认）' : `${index} · ${index >= 7 ? '高压缩' : '标准'}`}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <div className="dylib-head">
+                    <div className="field-label">注入 dylib</div>
+                    <Button size="sm" variant="subtle" icon={<Plus size={14} />} onClick={() => void addDylibs()}>
+                      添加
+                    </Button>
+                  </div>
+                </div>
+
+                {dylibs.length > 0 ? (
+                  <div className="dylib-list">
+                    {dylibs.map((dylib) => (
+                      <span key={dylib} className="dylib-chip" title={dylib}>
+                        <span className="dylib-name">{dylib.split(/[\\/]/).pop()}</span>
+                        <button className="dylib-remove" onClick={() => setDylibs((prev) => prev.filter((item) => item !== dylib))} aria-label="移除">
+                          <X size={12} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+
+                <div className="switch-grid">
+                  <Switch label="弱注入" description="使用 LC_LOAD_WEAK_DYLIB" checked={weakInject} onChange={setWeakInject} />
+                  <Switch label="注入到扩展" description="同时注入 App 扩展" checked={injectExtensions} onChange={setInjectExtensions} />
+                </div>
+              </div>
+            ) : null}
+          </section>
+        </div>
+        <aside className="sign-side">
+          <section className="card side-card">
+            <div className="side-card-head">
+              <div>
+                <h2>安装目标</h2>
+                <p>签名完成后直接安装到设备</p>
+              </div>
+              <button className="icon-btn" onClick={() => void refreshDevices()} aria-label="刷新设备">
+                <RefreshCw size={15} className={loading.devices ? 'spin' : ''} />
+              </button>
+            </div>
+
+            <Switch
+              checked={installAfter}
+              onChange={setInstallAfter}
+              label="签名后立即安装"
+              description={devices.length > 0 ? `${devices.length} 台设备可用` : '未检测到设备'}
+            />
+
+            <div className="device-choice-list">
+              {devices.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={<Smartphone size={22} />}
+                  title="未检测到设备"
+                  description={devicesError ?? '用数据线连接设备，或确保设备与电脑在同一 Wi-Fi。'}
+                  actions={
+                    <>
+                      <Button size="sm" variant="subtle" onClick={() => void refreshDevices()}>
+                        刷新
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setRoute('devices')}>
+                        设备管理
+                      </Button>
+                    </>
+                  }
+                />
+              ) : (
+                devices.map((device) => (
+                  <button
+                    key={device.udid}
+                    className={device.udid === deviceUdid ? 'device-choice device-choice-active' : 'device-choice'}
+                    onClick={() => setDeviceUdid(device.udid)}
+                  >
+                    <DeviceGlyph deviceClass={device.deviceClass} size={19} />
+                    <span className="device-choice-copy">
+                      <span className="device-choice-name">{device.name}</span>
+                      <span className="device-choice-meta">
+                        {device.modelName} · iOS {device.productVersion || '—'}
+                      </span>
+                    </span>
+                    <Badge variant={device.connection === 'Network' ? 'info' : 'outline'}>
+                      {connectionLabel(device.connection)}
+                    </Badge>
+                  </button>
+                ))
+              )}
+              {deviceUdid && devices.length > 0 && !selectedDevice ? (
+                <div className="inline-warning">
+                  <AlertTriangle size={14} />
+                  上次选择的设备 {shortUdid(deviceUdid)} 当前未连接
+                </div>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="card side-card">
+            <div className="side-card-head">
+              <div>
+                <h2>本次任务</h2>
+                <p>签名前检查</p>
+              </div>
+            </div>
+            <div className="summary-list">
+              <div className="summary-row">
+                <span>应用</span>
+                <strong>{selectedIpa.name}</strong>
+              </div>
+              <div className="summary-row">
+                <span>版本</span>
+                <strong>{selectedIpa.version}</strong>
+              </div>
+              <div className="summary-row">
+                <span>方式</span>
+                <strong>{mode === 'adhoc' ? 'Ad-hoc 签名' : '证书签名'}</strong>
+              </div>
+              <div className="summary-row">
+                <span>证书</span>
+                <strong>{mode === 'adhoc' ? '不需要' : selectedCert?.displayName ?? '未选择'}</strong>
+              </div>
+              <div className="summary-row">
+                <span>描述文件</span>
+                <strong>{mode === 'adhoc' ? '不需要' : selectedCert?.profile.name ?? '—'}</strong>
+              </div>
+              <div className="summary-row">
+                <span>团队</span>
+                <strong>{mode === 'adhoc' ? '—' : selectedCert?.teamId ?? '—'}</strong>
+              </div>
+              <div className="summary-row">
+                <span>安装</span>
+                <strong>{installAfter ? selectedDevice?.name ?? '未选择设备' : '不安装'}</strong>
+              </div>
+            </div>
+
+            {warnings.length > 0 ? (
+              <div className="warning-list">
+                {warnings.map((warning) => (
+                  <div key={warning.text} className={warning.tone === 'danger' ? 'warning-item warning-danger' : 'warning-item'}>
+                    <AlertTriangle size={14} />
+                    <span>{warning.text}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="all-good">
+                <CheckCircle2 size={15} />
+                配置检查通过
+              </div>
+            )}
+          </section>
+        </aside>
+      </div>
+    </div>
+  )
+}

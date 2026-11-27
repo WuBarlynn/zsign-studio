@@ -1,0 +1,208 @@
+export type DeviceConnection = 'USB' | 'Network' | 'unknown'
+
+export interface IosDevice {
+  udid: string
+  name: string
+  deviceClass: string
+  productType: string
+  productVersion: string
+  buildVersion: string
+  connection: DeviceConnection
+  modelName: string
+  icloudLocked?: boolean
+}
+
+export interface IpaInfo {
+  path: string
+  fileName: string
+  size: number
+  bundleId: string
+  name: string
+  version: string
+  build: string
+  minOs?: string
+  executable?: string
+  appFolderName?: string
+  iconDataUrl?: string
+}
+
+export interface ProfileInfo {
+  name?: string
+  uuid?: string
+  teamId?: string
+  teamName?: string
+  expiresAt?: string
+  createdAt?: string
+  applicationIdentifier?: string
+  getTaskAllow?: boolean
+  provisionedDevices?: number
+  provisionsAllDevices?: boolean
+}
+
+export interface CertAsset {
+  id: string
+  displayName: string
+  commonName: string
+  teamId?: string
+  organization?: string
+  notBefore?: string
+  notAfter?: string
+  serial?: string
+  p12Path: string
+  profilePath: string
+  profile: ProfileInfo
+  requiresPassword: boolean
+  hasStoredPassword: boolean
+  createdAt: string
+  isActive: boolean
+}
+
+export interface PairingRecordFile {
+  udid: string
+  fileName: string
+  path: string
+  size: number
+  modifiedAt: string
+  source: 'local' | 'imported'
+  backedUp: boolean
+  hostId?: string
+}
+
+export interface SignOptions {
+  ipaPath: string
+  outputPath: string
+  certId?: string
+  password?: string
+  adhoc: boolean
+  bundleId?: string
+  bundleName?: string
+  bundleVersion?: string
+  zipLevel: number
+  enableDocuments: boolean
+  removeExtensions: boolean
+  removeWatch: boolean
+  removeUISupportedDevices: boolean
+  force: boolean
+  dylibs: string[]
+  weakInject: boolean
+  injectExtensions: boolean
+  installAfterSign: boolean
+  installDeviceUdid?: string
+  installDeviceConnection?: DeviceConnection
+  installDeviceVersion?: string
+  keepTemp: boolean
+}
+
+export interface SignResult {
+  outputPath: string
+  outputSize: number
+  durationMs: number
+  installed?: {
+    ok: boolean
+    transport: string
+    error?: string
+  }
+}
+
+export interface JobResult {
+  outputPath?: string
+  outputSize?: number
+  durationMs?: number
+  installed?: {
+    ok: boolean
+    transport: string
+    error?: string
+  }
+  udid?: string
+  transport?: string
+}
+
+export type JobKind = 'sign' | 'install' | 'pair' | 'wifi'
+export type JobStatus = 'running' | 'success' | 'failed' | 'canceled'
+export type JobStage = 'preparing' | 'signing' | 'packaging' | 'installing' | 'pairing' | 'done'
+
+export interface JobLogLine {
+  jobId: string
+  line: string
+  stream: 'stdout' | 'stderr' | 'system'
+}
+
+export interface JobState {
+  jobId: string
+  kind: JobKind
+  status: JobStatus
+  stage: JobStage
+  startedAt: number
+  finishedAt?: number
+  error?: string
+  transport?: string
+  result?: JobResult
+}
+
+export interface JobEvent {
+  type: 'log' | 'state'
+  jobId: string
+  line?: JobLogLine
+  state?: JobState
+}
+
+export interface StudioSettings {
+  theme: 'dark' | 'light' | 'system'
+  outputDir: string
+  activeCertId?: string
+  lastDeviceUdid?: string
+  autoInstallAfterSign: boolean
+  openOutputAfterSign: boolean
+  zsignPath?: string
+  backendPath?: string
+}
+
+export interface EnvCheckItem {
+  key: 'zsign' | 'backend' | 'usbmux'
+  label: string
+  ok: boolean
+  detail: string
+  hint?: string
+}
+
+export interface EnvStatus {
+  platform: NodeJS.Platform
+  arch: string
+  dataDir: string
+  pairingHome: string
+  logFile: string
+  items: EnvCheckItem[]
+}
+
+export interface InstallRequest {
+  ipaPath: string
+  udid: string
+  connection: DeviceConnection
+  productVersion?: string
+}
+
+export interface InstallOutcome {
+  ok: boolean
+  transport: string
+  error?: string
+}
+
+export interface ImportCertRequest {
+  p12Path: string
+  profilePath: string
+  password: string
+  displayName?: string
+}
+
+export interface WindowState {
+  maximized: boolean
+  fullscreen: boolean
+  platform: NodeJS.Platform
+}
+
+export interface AppMeta {
+  version: string
+  platform: NodeJS.Platform
+  arch: string
+  isPackaged: boolean
+}
