@@ -47,8 +47,8 @@ pub fn home_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// Mirrors Electron's `app.getPath('userData')` so certificates, pairing
-/// records and settings from the previous desktop build keep working.
+/// Mirrors the previous desktop build's `userData` path so certificates,
+/// pairing records and settings keep working after the migration.
 pub fn data_dir(app: &AppHandle) -> PathBuf {
     if cfg!(target_os = "macos") {
         home_dir(app)

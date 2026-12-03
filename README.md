@@ -22,7 +22,7 @@
 - 桌面外壳：Tauri 2（macOS WKWebView / Windows WebView2 / Linux WebKitGTK）
 - 界面：React 19 + Vite
 - 后端：Rust 命令层，内置完整的 `zsign` 与 `pymobiledevice3`，无需用户单独安装
-- 安装包内含完整后端；macOS DMG 约 60 MB，相比旧 Electron 版本显著缩小
+- 安装包内含完整后端；macOS DMG 约 60 MB
 
 ## 平台要求
 
@@ -111,9 +111,6 @@ npm run tauri:build
 
 `resources/bin` 不纳入版本库，打包前必须先完成上面两步。GitHub Actions
 （`.github/workflows/build.yml`）已配置三端 Tauri 构建。
-
-旧版 Electron 外壳源码保留在 `electron/` 与 `electron.vite.config.ts`，仅用于回退参考；
-正式构建统一使用 `src-tauri/`。
 
 ## 使用流程
 

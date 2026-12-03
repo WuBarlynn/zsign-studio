@@ -363,8 +363,8 @@ pub fn get_signing_material(
 }
 
 /// Persists a password that was successfully used for signing. This also
-/// migrates certificates imported by the previous Electron build, whose
-/// safeStorage blobs cannot be read here.
+/// migrates certificates imported by the previous desktop build, whose
+/// stored safeStorage blobs cannot be read here.
 pub fn remember_password(app: &AppHandle, id: &str, password: &str) {
     if password.is_empty() {
         return;

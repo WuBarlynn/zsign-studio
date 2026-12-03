@@ -2,7 +2,7 @@
 """Build a standalone pymobiledevice3 backend for the current platform.
 
 The resulting folder is copied to resources/bin/<platform>-<arch>/pymobiledevice3
-so electron-builder can bundle it as an extra resource.
+so the Tauri bundle can include it as a resource.
 """
 
 from __future__ import annotations
