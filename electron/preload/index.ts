@@ -73,7 +73,8 @@ const api: StudioApi = {
     }
   },
   dialog: {
-    pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory')
+    pickDirectory: () => ipcRenderer.invoke('dialog:pick-directory'),
+    pickFile: (options) => ipcRenderer.invoke('dialog:pick-file', options)
   },
   shell: {
     openExternal: (url) => ipcRenderer.invoke('shell:open-external', url)

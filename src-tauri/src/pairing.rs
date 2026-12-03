@@ -1,0 +1,472 @@
+use plist::Value;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+
+use crate::jobs::Job;
+use crate::paths::{pairing_home_dir, pairing_library_dir, temp_root_dir};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingRecordFile {
+    pub udid: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    pub file_name: String,
+    pub path: String,
+    pub size: u64,
+    pub modified_at: String,
+    pub source: String,
+    pub backed_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+}
+
+pub fn is_valid_udid(value: &str) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let mut group = 0usize;
+    let mut total_hex = 0usize;
+    for ch in value.chars() {
+        if ch == '-' {
+            if group < 8 {
+                return false;
+            }
+            group = 0;
+        } else if ch.is_ascii_hexdigit() {
+            group += 1;
+            total_hex += 1;
+        } else {
+            return false;
+        }
+    }
+    group >= 8 && total_hex >= 8
+}
+
+fn is_remote_id(value: &str) -> bool {
+    value.len() >= 8
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit() || ch == '-')
+}
+
+fn pair_file_name(udid: &str) -> String {
+    format!("{udid}.plist")
+}
+
+fn remote_pair_file_name(key: &str) -> String {
+    let safe: String = key
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("remote_{safe}.plist")
+}
+
+fn read_pair_record(file: &Path) -> Option<plist::Dictionary> {
+    let bytes = fs::read(file).ok()?;
+    let value = Value::from_reader(Cursor::new(bytes)).ok()?;
+    value.into_dictionary()
+}
+
+fn string_value(dict: &plist::Dictionary, key: &str) -> Option<String> {
+    dict.get(key)
+        .and_then(Value::as_string)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+pub fn iso_from_system_time(time: SystemTime) -> String {
+    let duration = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = duration.as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let remainder = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        remainder / 3600,
+        (remainder % 3600) / 60,
+        remainder % 60
+    )
+}
+
+pub fn iso_now() -> String {
+    iso_from_system_time(SystemTime::now())
+}
+
+struct PairFileEntry {
+    key: String,
+    kind: String,
+    file: PathBuf,
+}
+
+fn scan_pair_files(dir: &Path) -> Vec<PairFileEntry> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut result = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.to_ascii_lowercase().ends_with(".plist") {
+            continue;
+        }
+        let base = name[..name.len() - ".plist".len()].to_string();
+        if let Some(rest) = base
+            .strip_prefix("remote_")
+            .or_else(|| base.strip_prefix("REMOTE_"))
+        {
+            if rest.is_empty() {
+                continue;
+            }
+            result.push(PairFileEntry {
+                key: rest.to_string(),
+                kind: "remote".to_string(),
+                file: entry.path(),
+            });
+        } else if is_valid_udid(&base) {
+            result.push(PairFileEntry {
+                key: base,
+                kind: "classic".to_string(),
+                file: entry.path(),
+            });
+        }
+    }
+    result
+}
+
+struct RecordInfo {
+    size: u64,
+    modified_at: String,
+    host_id: Option<String>,
+    remote_id: Option<String>,
+}
+
+fn record_info(file: &Path) -> RecordInfo {
+    let metadata = fs::metadata(file).ok();
+    let data = read_pair_record(file);
+    RecordInfo {
+        size: metadata.as_ref().map(|item| item.len()).unwrap_or(0),
+        modified_at: metadata
+            .and_then(|item| item.modified().ok())
+            .map(iso_from_system_time)
+            .unwrap_or_else(iso_now),
+        host_id: data.as_ref().and_then(|dict| string_value(dict, "HostID")),
+        remote_id: data
+            .as_ref()
+            .and_then(|dict| string_value(dict, "identifier")),
+    }
+}
+
+pub fn list_pairing_records(app: &AppHandle) -> Vec<PairingRecordFile> {
+    let home = pairing_home_dir(app);
+    let library = pairing_library_dir(app);
+
+    let mut local: HashMap<String, PairFileEntry> = HashMap::new();
+    for entry in scan_pair_files(&home) {
+        local.insert(format!("{}:{}", entry.kind, entry.key), entry);
+    }
+    let mut imported: HashMap<String, PairFileEntry> = HashMap::new();
+    for entry in scan_pair_files(&library) {
+        imported.insert(format!("{}:{}", entry.kind, entry.key), entry);
+    }
+
+    let mut records: Vec<PairingRecordFile> = Vec::new();
+    for (id, entry) in &local {
+        let info = record_info(&entry.file);
+        records.push(PairingRecordFile {
+            udid: entry.key.clone(),
+            kind: entry.kind.clone(),
+            remote_id: if entry.kind == "remote" {
+                Some(info.remote_id.clone().unwrap_or_else(|| entry.key.clone()))
+            } else {
+                None
+            },
+            file_name: entry
+                .file
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            path: entry.file.display().to_string(),
+            size: info.size,
+            modified_at: info.modified_at,
+            source: "local".to_string(),
+            backed_up: imported.contains_key(id),
+            host_id: info.host_id,
+        });
+    }
+    for (id, entry) in &imported {
+        if local.contains_key(id) {
+            continue;
+        }
+        let info = record_info(&entry.file);
+        records.push(PairingRecordFile {
+            udid: entry.key.clone(),
+            kind: entry.kind.clone(),
+            remote_id: if entry.kind == "remote" {
+                Some(info.remote_id.clone().unwrap_or_else(|| entry.key.clone()))
+            } else {
+                None
+            },
+            file_name: entry
+                .file
+                .file_name()
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            path: entry.file.display().to_string(),
+            size: info.size,
+            modified_at: info.modified_at,
+            source: "imported".to_string(),
+            backed_up: true,
+            host_id: info.host_id,
+        });
+    }
+    records.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    records
+}
+
+fn copy_pair_record(source: &Path, destination: &Path) -> Result<(), String> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    fs::copy(source, destination).map_err(|err| err.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(destination, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn import_pairing_file(
+    app: &AppHandle,
+    source_path: &str,
+    udid_hint: Option<&str>,
+) -> Result<PairingRecordFile, String> {
+    let source = Path::new(source_path);
+    if source_path.trim().is_empty() || !source.exists() {
+        return Err("请选择有效的配对文件".to_string());
+    }
+    let data = read_pair_record(source)
+        .ok_or_else(|| "无法读取配对文件，请选择有效的 .plist 配对记录".to_string())?;
+
+    let hint = udid_hint.filter(|value| is_valid_udid(value));
+    let file_base = source
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_default()
+        .trim_start_matches("remote_")
+        .to_string();
+
+    let remote_id = string_value(&data, "identifier").unwrap_or_default();
+    let is_remote = !remote_id.is_empty()
+        && data.contains_key("public_key")
+        && data.contains_key("private_key");
+
+    if is_remote {
+        if !is_remote_id(&remote_id) {
+            return Err("iOS 26 配对文件中的 identifier 无效".to_string());
+        }
+        let key = if is_valid_udid(&file_base) {
+            file_base
+        } else if let Some(hint) = hint {
+            hint.to_string()
+        } else {
+            remote_id.clone()
+        };
+        let file_name = remote_pair_file_name(&key);
+        let library_file = pairing_library_dir(app).join(&file_name);
+        copy_pair_record(source, &library_file)?;
+        let home_file = pairing_home_dir(app).join(&file_name);
+        copy_pair_record(source, &home_file)?;
+        let info = record_info(&home_file);
+        return Ok(PairingRecordFile {
+            udid: key,
+            kind: "remote".to_string(),
+            remote_id: Some(remote_id),
+            file_name,
+            path: library_file.display().to_string(),
+            size: info.size,
+            modified_at: info.modified_at,
+            source: "imported".to_string(),
+            backed_up: true,
+            host_id: None,
+        });
+    }
+
+    let has_key_material = string_value(&data, "HostPrivateKey").is_some()
+        || string_value(&data, "HostCertificate").is_some()
+        || string_value(&data, "DeviceCertificate").is_some();
+    if !has_key_material || string_value(&data, "HostID").is_none() {
+        return Err(
+            "该 plist 不是有效的配对记录：经典记录需包含 HostID / HostPrivateKey；iOS 26 记录需包含 identifier / public_key / private_key"
+                .to_string(),
+        );
+    }
+
+    let mut udid = file_base.clone();
+    if !is_valid_udid(&udid) {
+        if let Some(hint) = hint {
+            udid = hint.to_string();
+        } else {
+            let from_plist = string_value(&data, "UDID")
+                .or_else(|| string_value(&data, "UniqueDeviceID"))
+                .or_else(|| string_value(&data, "Identifier"));
+            match from_plist {
+                Some(value) if is_valid_udid(&value) => udid = value,
+                _ => {
+                    return Err(
+                        "无法判断配对文件对应的设备 UDID。请连接该设备后重新导入，或把文件重命名为「设备UDID.plist」/「remote_设备UDID.plist」"
+                            .to_string(),
+                    )
+                }
+            }
+        }
+    }
+
+    let library_file = pairing_library_dir(app).join(pair_file_name(&udid));
+    copy_pair_record(source, &library_file)?;
+    let home_file = pairing_home_dir(app).join(pair_file_name(&udid));
+    copy_pair_record(source, &home_file)?;
+    let info = record_info(&home_file);
+    Ok(PairingRecordFile {
+        udid,
+        kind: "classic".to_string(),
+        remote_id: None,
+        file_name: library_file
+            .file_name()
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        path: library_file.display().to_string(),
+        size: info.size,
+        modified_at: info.modified_at,
+        source: "imported".to_string(),
+        backed_up: true,
+        host_id: info.host_id,
+    })
+}
+
+fn normalize_kind(kind: Option<&str>) -> Option<&str> {
+    match kind {
+        Some("remote") => Some("remote"),
+        Some("classic") => Some("classic"),
+        _ => None,
+    }
+}
+
+pub fn export_pairing_record(
+    app: &AppHandle,
+    udid: &str,
+    destination: &str,
+    kind: Option<&str>,
+) -> Result<(), String> {
+    let kind = normalize_kind(kind);
+    let names: Vec<String> = match kind {
+        Some("remote") => vec![remote_pair_file_name(udid), pair_file_name(udid)],
+        Some("classic") => vec![pair_file_name(udid), remote_pair_file_name(udid)],
+        _ => vec![pair_file_name(udid), remote_pair_file_name(udid)],
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for name in &names {
+        candidates.push(pairing_home_dir(app).join(name));
+    }
+    for name in &names {
+        candidates.push(pairing_library_dir(app).join(name));
+    }
+    let source = candidates
+        .into_iter()
+        .find(|candidate| candidate.exists())
+        .ok_or_else(|| "没有找到该设备的配对文件".to_string())?;
+    copy_pair_record(&source, Path::new(destination))
+}
+
+pub fn remove_pairing_record_from_library(
+    app: &AppHandle,
+    udid: &str,
+    kind: Option<&str>,
+) -> Result<(), String> {
+    let kind = normalize_kind(kind);
+    let names: Vec<String> = match kind {
+        Some("remote") => vec![remote_pair_file_name(udid)],
+        Some("classic") => vec![pair_file_name(udid)],
+        _ => vec![pair_file_name(udid), remote_pair_file_name(udid)],
+    };
+    let mut removed = false;
+    for name in names {
+        let file = pairing_library_dir(app).join(name);
+        if file.exists() {
+            fs::remove_file(&file).map_err(|err| err.to_string())?;
+            removed = true;
+        }
+    }
+    if !removed {
+        return Err("配对库中没有该文件".to_string());
+    }
+    Ok(())
+}
+
+pub fn backup_pair_record(
+    app: &AppHandle,
+    udid: &str,
+    job: Option<&Arc<Job>>,
+) -> Result<PairingRecordFile, String> {
+    let home_file = pairing_home_dir(app).join(pair_file_name(udid));
+    let mut source = home_file;
+    let mut temp_file: Option<PathBuf> = None;
+    if !source.exists() {
+        let temp = temp_root_dir(app).join(format!(
+            "pair-export-{}.plist",
+            udid
+                .chars()
+                .map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch } else { '_' })
+                .collect::<String>()
+        ));
+        crate::backend::export_pair_record(app, udid, &temp, job)?;
+        source = temp.clone();
+        temp_file = Some(temp);
+    }
+    let library_file = pairing_library_dir(app).join(pair_file_name(udid));
+    let result = copy_pair_record(&source, &library_file).map(|_| {
+        let info = record_info(&library_file);
+        PairingRecordFile {
+            udid: udid.to_string(),
+            kind: "classic".to_string(),
+            remote_id: None,
+            file_name: pair_file_name(udid),
+            path: library_file.display().to_string(),
+            size: info.size,
+            modified_at: info.modified_at,
+            source: "imported".to_string(),
+            backed_up: true,
+            host_id: info.host_id,
+        }
+    });
+    if let Some(temp) = temp_file {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}

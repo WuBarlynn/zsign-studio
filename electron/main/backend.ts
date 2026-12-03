@@ -250,6 +250,28 @@ export async function enableWifiConnections(
   }
   fs.rmSync(probe.path, { force: true })
 
+  job.log('读取当前无线连接状态…', 'system')
+  const current = await runBackend(['lockdown', 'wifi-connections', '--udid', udid], {
+    timeoutMs: 30_000,
+    signal: job.signal,
+    onLine: (line, stream) => job.log(line, stream)
+  }).catch(() => null)
+  if (current && current.code === 0) {
+    try {
+      const parsed = JSON.parse(current.stdout.trim()) as { EnableWifiConnections?: boolean }
+      if (parsed.EnableWifiConnections === true) {
+        job.log('当前无线连接状态：已开启', 'system')
+        job.log('无线连接本来就是开启状态，无需重复设置。请直接刷新设备列表。', 'system')
+        return
+      }
+      if (parsed.EnableWifiConnections === false) {
+        job.log('当前无线连接状态：未开启', 'system')
+      }
+    } catch {
+      // Non-JSON output is fine; continue with the set command.
+    }
+  }
+
   job.log('正在开启无线连接…', 'system')
   const result = await runBackend(['lockdown', 'wifi-connections', 'on', '--udid', udid], {
     timeoutMs: 60_000,
@@ -279,6 +301,7 @@ export async function enableWifiConnections(
       // Non-JSON output is fine; the set command already succeeded.
     }
   }
+  job.log('无线设置已更新。设备可能会短暂离线，请拔掉数据线后等待几秒再刷新设备列表。', 'system')
   log('wifi connections enabled', { udid })
 }
 

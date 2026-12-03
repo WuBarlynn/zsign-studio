@@ -1,0 +1,283 @@
+use tauri::{AppHandle, Manager};
+
+use crate::backend::{enable_wifi_connections, install_package, pair_device};
+use crate::jobs::{InstalledInfo, JobManager, JobResult, JobState};
+use crate::pairing::backup_pair_record;
+use crate::zsign::{sign_ipa, SignOptions};
+
+fn message_of(error: String) -> String {
+    error
+}
+
+pub fn start_sign_operation(
+    app: &AppHandle,
+    options: SignOptions,
+) -> Result<JobState, String> {
+    let manager = app.state::<JobManager>();
+    let job = manager.start(app, "sign")?;
+    let snapshot = job.snapshot();
+    let app_handle = app.clone();
+    let job_handle = job.clone();
+    std::thread::spawn(move || {
+        let result = sign_ipa(&app_handle, &options, &job_handle);
+        match result {
+            Ok(sign_result) => {
+                let mut job_result = JobResult {
+                    output_path: Some(sign_result.output_path.clone()),
+                    output_size: Some(sign_result.output_size),
+                    duration_ms: Some(sign_result.duration_ms),
+                    installed: None,
+                    udid: None,
+                    transport: None,
+                };
+                if options.install_after_sign {
+                    if let Some(udid) = options.install_device_udid.clone() {
+                        let connection = options
+                            .install_device_connection
+                            .clone()
+                            .unwrap_or_else(|| "unknown".to_string());
+                        match install_package(
+                            &app_handle,
+                            &sign_result.output_path,
+                            (
+                                udid.as_str(),
+                                connection.as_str(),
+                                options.install_device_version.as_deref(),
+                            ),
+                            &job_handle,
+                        ) {
+                            Ok(transport) => {
+                                job_result.installed = Some(InstalledInfo {
+                                    ok: true,
+                                    transport: transport.clone(),
+                                    error: None,
+                                });
+                                job_result.transport = Some(transport);
+                            }
+                            Err(error) => {
+                                let message = message_of(error);
+                                job_result.installed = Some(InstalledInfo {
+                                    ok: false,
+                                    transport: String::new(),
+                                    error: Some(message.clone()),
+                                });
+                                job_handle.log(
+                                    &format!("签名成功，但安装失败：{message}"),
+                                    "stderr",
+                                );
+                            }
+                        }
+                    }
+                }
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "success"
+                    },
+                    None,
+                    Some(job_result),
+                );
+            }
+            Err(error) => {
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "failed"
+                    },
+                    Some(message_of(error)),
+                    None,
+                );
+            }
+        }
+        app_handle.state::<JobManager>().release(&job_handle);
+    });
+    Ok(snapshot)
+}
+
+pub fn start_install_operation(
+    app: &AppHandle,
+    ipa_path: String,
+    udid: String,
+    connection: String,
+    product_version: Option<String>,
+) -> Result<JobState, String> {
+    let manager = app.state::<JobManager>();
+    let job = manager.start(app, "install")?;
+    let snapshot = job.snapshot();
+    let app_handle = app.clone();
+    let job_handle = job.clone();
+    std::thread::spawn(move || {
+        let result = install_package(
+            &app_handle,
+            &ipa_path,
+            (
+                udid.as_str(),
+                connection.as_str(),
+                product_version.as_deref(),
+            ),
+            &job_handle,
+        );
+        match result {
+            Ok(transport) => {
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "success"
+                    },
+                    None,
+                    Some(JobResult {
+                        output_path: None,
+                        output_size: None,
+                        duration_ms: None,
+                        installed: Some(InstalledInfo {
+                            ok: true,
+                            transport: transport.clone(),
+                            error: None,
+                        }),
+                        udid: Some(udid),
+                        transport: Some(transport),
+                    }),
+                );
+            }
+            Err(error) => {
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "failed"
+                    },
+                    Some(message_of(error)),
+                    None,
+                );
+            }
+        }
+        app_handle.state::<JobManager>().release(&job_handle);
+    });
+    Ok(snapshot)
+}
+
+pub fn start_pair_operation(
+    app: &AppHandle,
+    udid: String,
+    connection: Option<String>,
+) -> Result<JobState, String> {
+    let manager = app.state::<JobManager>();
+    let job = manager.start(app, "pair")?;
+    let snapshot = job.snapshot();
+    let app_handle = app.clone();
+    let job_handle = job.clone();
+    std::thread::spawn(move || {
+        job_handle.stage("pairing");
+        let result = pair_device(
+            &app_handle,
+            &udid,
+            &job_handle,
+            connection.as_deref(),
+        );
+        match result {
+            Ok(()) => {
+                job_handle.log("配对就绪，正在保存配对文件…", "system");
+                match backup_pair_record(&app_handle, &udid, Some(&job_handle)) {
+                    Ok(record) => {
+                        job_handle.log(&format!("配对文件已保存：{}", record.file_name), "system");
+                    }
+                    Err(error) => {
+                        job_handle.log(
+                            &format!("配对就绪，但保存配对文件失败：{error}"),
+                            "stderr",
+                        );
+                    }
+                }
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "success"
+                    },
+                    None,
+                    Some(JobResult {
+                        output_path: None,
+                        output_size: None,
+                        duration_ms: None,
+                        installed: None,
+                        udid: Some(udid),
+                        transport: None,
+                    }),
+                );
+            }
+            Err(error) => {
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "failed"
+                    },
+                    Some(message_of(error)),
+                    None,
+                );
+            }
+        }
+        app_handle.state::<JobManager>().release(&job_handle);
+    });
+    Ok(snapshot)
+}
+
+pub fn start_wifi_operation(
+    app: &AppHandle,
+    udid: String,
+    connection: Option<String>,
+) -> Result<JobState, String> {
+    let manager = app.state::<JobManager>();
+    let job = manager.start(app, "wifi")?;
+    let snapshot = job.snapshot();
+    let app_handle = app.clone();
+    let job_handle = job.clone();
+    std::thread::spawn(move || {
+        let result = enable_wifi_connections(
+            &app_handle,
+            &udid,
+            &job_handle,
+            connection.as_deref(),
+        );
+        match result {
+            Ok(()) => {
+                job_handle.log(
+                    "已开启。断开数据线后，设备会通过同一 Wi-Fi 出现在设备列表中。",
+                    "system",
+                );
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "success"
+                    },
+                    None,
+                    Some(JobResult {
+                        output_path: None,
+                        output_size: None,
+                        duration_ms: None,
+                        installed: None,
+                        udid: Some(udid),
+                        transport: None,
+                    }),
+                );
+            }
+            Err(error) => {
+                job_handle.finish(
+                    if job_handle.is_canceled() {
+                        "canceled"
+                    } else {
+                        "failed"
+                    },
+                    Some(message_of(error)),
+                    None,
+                );
+            }
+        }
+        app_handle.state::<JobManager>().release(&job_handle);
+    });
+    Ok(snapshot)
+}

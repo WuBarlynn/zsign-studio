@@ -21,6 +21,11 @@ export interface PickCertFilesResult {
   profilePath: string
 }
 
+export interface PickFileOptions {
+  title?: string
+  extensions?: string[]
+}
+
 export interface DeviceListResult {
   devices: IosDevice[]
   error?: string
@@ -86,6 +91,7 @@ export interface StudioApi {
   }
   dialog: {
     pickDirectory(): Promise<string | null>
+    pickFile(options?: PickFileOptions): Promise<string | null>
   }
   shell: {
     openExternal(url: string): Promise<void>

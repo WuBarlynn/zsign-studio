@@ -1,0 +1,292 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+
+use crate::certs::get_signing_material;
+use crate::exec::{run_command, tail_lines, LineHandler, RunOptions, Stream};
+use crate::jobs::Job;
+use crate::paths::temp_root_dir;
+use crate::settings::zsign_path;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignOptions {
+    pub ipa_path: String,
+    pub output_path: String,
+    #[serde(default)]
+    pub cert_id: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub adhoc: bool,
+    #[serde(default)]
+    pub bundle_id: Option<String>,
+    #[serde(default)]
+    pub bundle_name: Option<String>,
+    #[serde(default)]
+    pub bundle_version: Option<String>,
+    #[serde(default)]
+    pub zip_level: i32,
+    #[serde(default)]
+    pub enable_documents: bool,
+    #[serde(default)]
+    pub remove_extensions: bool,
+    #[serde(default)]
+    pub remove_watch: bool,
+    #[serde(default)]
+    pub remove_ui_supported_devices: bool,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub dylibs: Vec<String>,
+    #[serde(default)]
+    pub weak_inject: bool,
+    #[serde(default)]
+    pub inject_extensions: bool,
+    #[serde(default)]
+    pub install_after_sign: bool,
+    #[serde(default)]
+    pub install_device_udid: Option<String>,
+    #[serde(default)]
+    pub install_device_connection: Option<String>,
+    #[serde(default)]
+    pub install_device_version: Option<String>,
+    #[serde(default)]
+    pub keep_temp: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignResult {
+    pub output_path: String,
+    pub output_size: u64,
+    pub duration_ms: u64,
+}
+
+fn job_line_handler(job: &Arc<Job>) -> LineHandler {
+    let target = job.clone();
+    Arc::new(move |line: &str, stream: Stream| {
+        let label = match stream {
+            Stream::Stderr => "stderr",
+            Stream::Stdout => "stdout",
+        };
+        target.log(line, label);
+        let lower = line.to_ascii_lowercase();
+        if lower.contains(">>> unzip:") {
+            target.stage("preparing");
+        } else if lower.contains(">>> signing:") {
+            target.stage("signing");
+        } else if lower.contains(">>> archiving:") {
+            target.stage("packaging");
+        }
+    })
+}
+
+fn absolute_path(path: &str) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path))
+}
+
+fn log_command(job: &Job, args: &[String]) {
+    let mut parts: Vec<String> = Vec::with_capacity(args.len() + 1);
+    parts.push("zsign".to_string());
+    let mut mask_next = false;
+    for arg in args {
+        if mask_next {
+            parts.push("******".to_string());
+            mask_next = false;
+            continue;
+        }
+        if arg == "-p" {
+            mask_next = true;
+        }
+        if arg.contains(' ') {
+            parts.push(format!("\"{arg}\""));
+        } else {
+            parts.push(arg.clone());
+        }
+    }
+    job.log(&format!("$ {}", parts.join(" ")), "system");
+}
+
+pub fn sign_ipa(
+    app: &AppHandle,
+    options: &SignOptions,
+    job: &Arc<Job>,
+) -> Result<SignResult, String> {
+    let started = Instant::now();
+    let binary = zsign_path(app);
+    if !binary.is_file() {
+        return Err(format!(
+            "未找到 zsign 可执行文件：{}。请重新安装应用，或在设置中指定 zsign 路径。",
+            binary.display()
+        ));
+    }
+    if !Path::new(&options.ipa_path).exists() {
+        return Err("IPA 文件不存在".to_string());
+    }
+    if !options.output_path.to_ascii_lowercase().ends_with(".ipa") {
+        return Err("输出文件必须以 .ipa 结尾".to_string());
+    }
+    if absolute_path(&options.output_path) == absolute_path(&options.ipa_path) {
+        return Err("输出文件不能覆盖原始 IPA，请选择新的文件名".to_string());
+    }
+    if let Some(parent) = Path::new(&options.output_path).parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+
+    let temp_dir = temp_root_dir(app).join(format!("sign-{}", job.id));
+    fs::create_dir_all(&temp_dir).map_err(|err| err.to_string())?;
+
+    let mut args: Vec<String> = Vec::new();
+    let mut signing_credentials: Option<(String, String)> = None;
+    if options.adhoc {
+        args.push("-a".to_string());
+    } else {
+        let cert_id = options
+            .cert_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "请选择签名证书，或切换到 Ad-hoc 模式".to_string())?;
+        let (asset, password) =
+            get_signing_material(app, cert_id, options.password.as_deref())?;
+        args.push("-k".to_string());
+        args.push(asset.p12_path);
+        args.push("-m".to_string());
+        args.push(asset.profile_path);
+        if !password.is_empty() {
+            args.push("-p".to_string());
+            args.push(password.clone());
+        }
+        signing_credentials = Some((cert_id.to_string(), password));
+    }
+
+    if let Some(value) = options.bundle_id.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        args.push("-b".to_string());
+        args.push(value.to_string());
+    }
+    if let Some(value) = options.bundle_name.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        args.push("-n".to_string());
+        args.push(value.to_string());
+    }
+    if let Some(value) = options
+        .bundle_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        args.push("-r".to_string());
+        args.push(value.to_string());
+    }
+    if (0..=9).contains(&options.zip_level) {
+        args.push("-z".to_string());
+        args.push(options.zip_level.to_string());
+    }
+    if options.enable_documents {
+        args.push("-S".to_string());
+    }
+    if options.remove_extensions {
+        args.push("-E".to_string());
+    }
+    if options.remove_watch {
+        args.push("-W".to_string());
+    }
+    if options.remove_ui_supported_devices {
+        args.push("-U".to_string());
+    }
+    if options.force {
+        args.push("-f".to_string());
+    }
+    if options.weak_inject {
+        args.push("-w".to_string());
+    }
+    if options.inject_extensions {
+        args.push("-P".to_string());
+    }
+    for dylib in &options.dylibs {
+        if !Path::new(dylib).exists() {
+            return Err(format!("注入的 dylib 不存在：{dylib}"));
+        }
+        args.push("-l".to_string());
+        args.push(dylib.clone());
+    }
+
+    args.push("-t".to_string());
+    args.push(temp_dir.display().to_string());
+    args.push("-o".to_string());
+    args.push(options.output_path.clone());
+    args.push(options.ipa_path.clone());
+
+    job.stage("signing");
+    log_command(job, &args);
+
+    let run = (|| -> Result<(), String> {
+        let result = run_command(
+            &binary.display().to_string(),
+            &args,
+            RunOptions {
+                timeout: Some(Duration::from_secs(30 * 60)),
+                cancel: Some(job.cancel_flag()),
+                on_line: Some(job_line_handler(job)),
+            },
+        )?;
+        if result.canceled {
+            return Err("签名已取消".to_string());
+        }
+        if result.timed_out {
+            return Err("签名超时".to_string());
+        }
+        if result.code != 0 {
+            let message = tail_lines(
+                if result.stderr.trim().is_empty() {
+                    &result.stdout
+                } else {
+                    &result.stderr
+                },
+                10,
+            );
+            return Err(if message.is_empty() {
+                "zsign 签名失败".to_string()
+            } else {
+                message
+            });
+        }
+        Ok(())
+    })();
+
+    let cleanup = || {
+        if !options.keep_temp {
+            let _ = fs::remove_dir_all(&temp_dir);
+        }
+    };
+
+    if let Err(err) = run {
+        cleanup();
+        return Err(err);
+    }
+
+    let metadata = match fs::metadata(&options.output_path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            cleanup();
+            return Err("zsign 未生成输出文件".to_string());
+        }
+    };
+    if metadata.len() == 0 {
+        cleanup();
+        return Err("zsign 生成了空文件，签名可能失败".to_string());
+    }
+    cleanup();
+
+    if let Some((cert_id, password)) = signing_credentials {
+        crate::certs::remember_password(app, &cert_id, &password);
+    }
+
+    Ok(SignResult {
+        output_path: options.output_path.clone(),
+        output_size: metadata.len(),
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}

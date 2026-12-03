@@ -28,12 +28,6 @@ mac:
     - target: zip
   artifactName: ${productName}-${version}-${arch}.${ext}
 
-linux:
-  target:
-    - AppImage
-  category: Development
-  icon: resources/icon.png
-
 win:
   icon: resources/icon.png
   target:

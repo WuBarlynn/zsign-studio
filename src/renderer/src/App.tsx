@@ -39,6 +39,46 @@ function Shell(): React.JSX.Element {
     document.documentElement.style.colorScheme = resolvedTheme
   }, [resolvedTheme])
 
+  const handleDroppedPaths = React.useCallback(
+    (paths: string[]): void => {
+      if (paths.length === 0) return
+
+      const ipa = paths.find((path) => path.toLowerCase().endsWith('.ipa'))
+      if (ipa) {
+        void openIpa(ipa)
+        return
+      }
+
+      const p12 = paths.find((path) => /\.(p12|pfx)$/i.test(path))
+      const profile = paths.find((path) => path.toLowerCase().endsWith('.mobileprovision'))
+      if (p12 || profile) {
+        setCertImportSeed({ p12Path: p12, profilePath: profile })
+        setRoute('certs')
+        return
+      }
+
+      const plists = paths.filter((path) => path.toLowerCase().endsWith('.plist'))
+      if (plists.length > 0) {
+        void (async () => {
+          for (const path of plists) {
+            try {
+              const record = await window.studio.pairing.importFile(path)
+              pushToast('success', '配对文件已导入', record.udid)
+            } catch (err) {
+              pushToast('error', '导入配对文件失败', err instanceof Error ? err.message : String(err))
+            }
+          }
+          await refreshPairing()
+          setRoute('pairing')
+        })()
+        return
+      }
+
+      pushToast('warning', '不支持的文件类型', '支持 IPA、p12、mobileprovision 与 plist')
+    },
+    [openIpa, pushToast, refreshPairing, setCertImportSeed, setRoute]
+  )
+
   useEffect(() => {
     const hasFiles = (event: DragEvent): boolean =>
       Array.from(event.dataTransfer?.types ?? []).includes('Files')
@@ -74,40 +114,7 @@ function Shell(): React.JSX.Element {
           }
         })
         .filter(Boolean)
-      if (paths.length === 0) return
-
-      const ipa = paths.find((path) => path.toLowerCase().endsWith('.ipa'))
-      if (ipa) {
-        void openIpa(ipa)
-        return
-      }
-
-      const p12 = paths.find((path) => /\.(p12|pfx)$/i.test(path))
-      const profile = paths.find((path) => path.toLowerCase().endsWith('.mobileprovision'))
-      if (p12 || profile) {
-        setCertImportSeed({ p12Path: p12, profilePath: profile })
-        setRoute('certs')
-        return
-      }
-
-      const plists = paths.filter((path) => path.toLowerCase().endsWith('.plist'))
-      if (plists.length > 0) {
-        void (async () => {
-          for (const path of plists) {
-            try {
-              const record = await window.studio.pairing.importFile(path)
-              pushToast('success', '配对文件已导入', record.udid)
-            } catch (err) {
-              pushToast('error', '导入配对文件失败', err instanceof Error ? err.message : String(err))
-            }
-          }
-          await refreshPairing()
-          setRoute('pairing')
-        })()
-        return
-      }
-
-      pushToast('warning', '不支持的文件类型', '支持 IPA、p12、mobileprovision 与 plist')
+      handleDroppedPaths(paths)
     }
 
     window.addEventListener('dragenter', onDragEnter)
@@ -120,7 +127,23 @@ function Shell(): React.JSX.Element {
       window.removeEventListener('dragleave', onDragLeave)
       window.removeEventListener('drop', onDrop)
     }
-  }, [openIpa, pushToast, refreshPairing, setCertImportSeed, setRoute])
+  }, [handleDroppedPaths])
+
+  useEffect(() => {
+    const onPaths = (event: Event): void => {
+      const paths = (event as CustomEvent<string[]>).detail
+      if (Array.isArray(paths)) handleDroppedPaths(paths)
+    }
+    const onDragState = (event: Event): void => {
+      setDragActive(Boolean((event as CustomEvent<boolean>).detail))
+    }
+    window.addEventListener('studio:paths-dropped', onPaths)
+    window.addEventListener('studio:drag-state', onDragState)
+    return () => {
+      window.removeEventListener('studio:paths-dropped', onPaths)
+      window.removeEventListener('studio:drag-state', onDragState)
+    }
+  }, [handleDroppedPaths])
 
   if (loading.boot) {
     return (

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react'
+import React from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,9 +31,6 @@ export function SettingsPage(): React.JSX.Element {
     pushToast
   } = useStudio()
 
-  const zsignInput = useRef<HTMLInputElement>(null)
-  const backendInput = useRef<HTMLInputElement>(null)
-
   const theme = settings?.theme ?? 'dark'
 
   const chooseOutputDir = async (): Promise<void> => {
@@ -48,8 +45,15 @@ export function SettingsPage(): React.JSX.Element {
     pushToast('success', kind === 'zsign' ? '已更新 zsign 路径' : '已更新设备后端路径')
   }
 
+  const pickBinary = async (kind: 'zsign' | 'backend'): Promise<void> => {
+    const path = await window.studio.dialog.pickFile({
+      title: kind === 'zsign' ? '选择 zsign 可执行文件' : '选择 pymobiledevice3 可执行文件'
+    })
+    if (path) await chooseBinary(kind, path)
+  }
+
   const resetBinary = async (kind: 'zsign' | 'backend'): Promise<void> => {
-    await updateSettings(kind === 'zsign' ? { zsignPath: undefined } : { backendPath: undefined })
+    await updateSettings(kind === 'zsign' ? { zsignPath: '' } : { backendPath: '' })
     await refreshEnv()
   }
 
@@ -174,7 +178,7 @@ export function SettingsPage(): React.JSX.Element {
                   placeholder="内置 zsign"
                   readOnly
                 />
-                <Button variant="subtle" onClick={() => zsignInput.current?.click()}>
+                <Button variant="subtle" onClick={() => void pickBinary('zsign')}>
                   指定
                 </Button>
                 {settings?.zsignPath ? (
@@ -183,16 +187,6 @@ export function SettingsPage(): React.JSX.Element {
                   </Button>
                 ) : null}
               </div>
-              <input
-                ref={zsignInput}
-                type="file"
-                hidden
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  if (file) void chooseBinary('zsign', window.studio.getPathForFile(file))
-                  event.target.value = ''
-                }}
-              />
             </Field>
 
             <Field
@@ -206,7 +200,7 @@ export function SettingsPage(): React.JSX.Element {
                   placeholder="内置 pymobiledevice3"
                   readOnly
                 />
-                <Button variant="subtle" onClick={() => backendInput.current?.click()}>
+                <Button variant="subtle" onClick={() => void pickBinary('backend')}>
                   指定
                 </Button>
                 {settings?.backendPath ? (
@@ -215,16 +209,6 @@ export function SettingsPage(): React.JSX.Element {
                   </Button>
                 ) : null}
               </div>
-              <input
-                ref={backendInput}
-                type="file"
-                hidden
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  if (file) void chooseBinary('backend', window.studio.getPathForFile(file))
-                  event.target.value = ''
-                }}
-              />
             </Field>
           </section>
 

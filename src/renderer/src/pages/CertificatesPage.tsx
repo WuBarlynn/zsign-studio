@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -44,9 +44,6 @@ export function CertificatesPage(): React.JSX.Element {
   const [renameTarget, setRenameTarget] = useState<CertAsset | null>(null)
   const [renaming, setRenaming] = useState(false)
 
-  const p12Input = useRef<HTMLInputElement>(null)
-  const profileInput = useRef<HTMLInputElement>(null)
-
   useEffect(() => {
     if (!certImportSeed) return
     setImportP12(certImportSeed.p12Path ?? '')
@@ -85,6 +82,28 @@ export function CertificatesPage(): React.JSX.Element {
       setImportError(null)
       setImportOpen(true)
     }
+  }
+
+  const pickP12 = async (): Promise<void> => {
+    const path = await window.studio.dialog.pickFile({
+      title: '选择 .p12 证书',
+      extensions: ['p12', 'pfx']
+    })
+    if (!path) return
+    setImportP12(path)
+    setImportError(null)
+    if (!importOpen) setImportOpen(true)
+  }
+
+  const pickProfile = async (): Promise<void> => {
+    const path = await window.studio.dialog.pickFile({
+      title: '选择 .mobileprovision 描述文件',
+      extensions: ['mobileprovision']
+    })
+    if (!path) return
+    setImportProfile(path)
+    setImportError(null)
+    if (!importOpen) setImportOpen(true)
   }
 
   const submitImport = async (): Promise<void> => {
@@ -345,20 +364,9 @@ export function CertificatesPage(): React.JSX.Element {
                   {importP12 ? importP12.split(/[\\/]/).pop() : '未选择 .p12'}
                 </span>
               </div>
-              <Button size="sm" variant="subtle" onClick={() => p12Input.current?.click()}>
+              <Button size="sm" variant="subtle" onClick={() => void pickP12()}>
                 选择
               </Button>
-              <input
-                ref={p12Input}
-                type="file"
-                accept=".p12,.pfx"
-                hidden
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  if (file) setImportP12(window.studio.getPathForFile(file))
-                  event.target.value = ''
-                }}
-              />
             </div>
             <div className={importProfile ? 'file-pick file-pick-filled' : 'file-pick'}>
               <div className="file-pick-copy">
@@ -367,20 +375,9 @@ export function CertificatesPage(): React.JSX.Element {
                   {importProfile ? importProfile.split(/[\\/]/).pop() : '未选择 .mobileprovision'}
                 </span>
               </div>
-              <Button size="sm" variant="subtle" onClick={() => profileInput.current?.click()}>
+              <Button size="sm" variant="subtle" onClick={() => void pickProfile()}>
                 选择
               </Button>
-              <input
-                ref={profileInput}
-                type="file"
-                accept=".mobileprovision"
-                hidden
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  if (file) setImportProfile(window.studio.getPathForFile(file))
-                  event.target.value = ''
-                }}
-              />
             </div>
           </div>
 

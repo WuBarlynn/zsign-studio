@@ -311,6 +311,20 @@ export function registerIpcHandlers(): void {
     return result.canceled ? null : result.filePaths[0]
   })
 
+  registerHandle('dialog:pick-file', async (event, options: unknown) => {
+    const win = requireWindow(event)
+    const raw = options && typeof options === 'object' ? (options as { title?: unknown; extensions?: unknown }) : {}
+    const extensions = Array.isArray(raw.extensions)
+      ? raw.extensions.filter((value): value is string => typeof value === 'string' && Boolean(value))
+      : []
+    const result = await dialog.showOpenDialog(win, {
+      title: typeof raw.title === 'string' ? raw.title : '选择文件',
+      properties: ['openFile'],
+      filters: extensions.length > 0 ? [{ name: '文件', extensions }] : undefined
+    })
+    return result.canceled ? null : result.filePaths[0]
+  })
+
   registerHandle('shell:reveal', async (_event, target: unknown) => {
     const filePath = assertString(target, '路径')
     if (!fs.existsSync(filePath)) {

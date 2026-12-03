@@ -3,7 +3,8 @@
 [![Build ZSign Studio](https://github.com/WuBarlynn/zsign-studio/actions/workflows/build.yml/badge.svg)](https://github.com/WuBarlynn/zsign-studio/actions/workflows/build.yml)
 
 跨平台的 iOS IPA 签名与设备安装工作台。基于 [zsign](https://github.com/zhlynn/zsign) 与
-[pymobiledevice3](https://github.com/doronz88/pymobiledevice3)，提供小而简洁的桌面界面。
+[pymobiledevice3](https://github.com/doronz88/pymobiledevice3)，桌面外壳使用 Tauri 2，
+提供小而简洁的原生窗口体验。
 
 ## 功能
 
@@ -11,10 +12,17 @@
 - 使用 `.p12` + `.mobileprovision` 重签名，或 Ad-hoc 签名
 - 证书库：保存多套签名身份，密码通过系统安全存储加密
 - 设备管理：USB / Wi-Fi 设备列表、配对、开启无线连接、直接安装 IPA
-- 配对文件库：自动备份、导入 / 导出 `<设备UDID>.plist`
+- 配对文件库：自动备份、导入 / 导出 `<设备UDID>.plist`，支持 iOS 26 RemotePairing 配对文件
 - Bundle ID、显示名称、版本、dylib 注入、移除扩展 / Watch App 等高级选项
 - 浅色 / 深色 / 跟随系统主题，默认浅色
-- 打包配置覆盖 macOS / Windows / Linux
+- 三端构建：macOS DMG、Windows NSIS、Linux AppImage
+
+## 技术栈
+
+- 桌面外壳：Tauri 2（macOS WKWebView / Windows WebView2 / Linux WebKitGTK）
+- 界面：React 19 + Vite
+- 后端：Rust 命令层，内置完整的 `zsign` 与 `pymobiledevice3`，无需用户单独安装
+- 安装包内含完整后端；macOS DMG 约 60 MB，相比旧 Electron 版本显著缩小
 
 ## 平台要求
 
@@ -25,12 +33,24 @@
 | Linux | 安装 `usbmuxd`（例如 `sudo apt install usbmuxd`） |
 
 iOS 17+ 无线安装：先用 USB 完成配对，在设备卡片点击「开启无线」，然后断开数据线，
-确保设备和电脑在同一 Wi-Fi。安装时应用会自动尝试 Wi-Fi 直连、macOS 原生隧道和流式安装等通道。
+确保设备和电脑在同一 Wi-Fi。应用会读取当前无线连接状态，已开启时不会重复设置。
+安装时应用会自动尝试 Wi-Fi 直连、macOS 原生隧道和流式安装等通道。
 
 ## 开发
 
+### 前置要求
+
+- Node.js 22+
+- Rust stable（`rustup default stable`）
+- Python 3.12
+- macOS：Xcode Command Line Tools、Homebrew `pkg-config` 与 `openssl@3`
+- Windows：Visual Studio 2022 Build Tools、NASM 与 Perl（用于构建内置 OpenSSL）
+- Linux：`build-essential`、`pkg-config`、`libssl-dev`、`libwebkit2gtk-4.1-dev`、
+  `libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`libdbus-1-dev`、
+  `patchelf`、`libfuse2`
+
 ```bash
-npm install
+npm ci
 ```
 
 ### 1. 构建 zsign
@@ -59,37 +79,59 @@ Copy-Item zsign-src\build\windows\vs2022\x64\Release\zsign.exe resources\bin\win
 python3 scripts/build-backend.py
 ```
 
-### 3. 运行与打包
+### 3. 开发运行
 
 ```bash
-npm run dev          # 开发模式
-npm run build        # 编译 main / preload / renderer
-npm run dist:mac     # 生成 macOS dmg / zip
-npm run dist:win     # 生成 Windows nsis 安装包
-npm run dist:linux   # 生成 AppImage / deb
+npm run tauri:dev
 ```
 
+### 4. 打包
+
+```bash
+npm run tauri:build
+```
+
+构建前会自动把 `resources/bin` 复制到 `src-tauri/resources` 并编译前端。产物位于：
+
+- macOS：`src-tauri/target/release/bundle/dmg/*.dmg`
+- Windows：`src-tauri/target/release/bundle/nsis/*.exe`
+- Linux：`src-tauri/target/release/bundle/appimage/*.AppImage`
+
+也可以按需指定 bundle：`npx tauri build --bundles dmg|nsis|appimage`。
+
 `resources/bin` 不纳入版本库，打包前必须先完成上面两步。GitHub Actions
-（`.github/workflows/build.yml`）已配置三端构建与 tag 发布。
+（`.github/workflows/build.yml`）已配置三端 Tauri 构建与 tag 发布。
+
+旧版 Electron 外壳源码保留在 `electron/` 与 `electron.vite.config.ts`，仅用于回退参考；
+正式发布构建统一使用 `src-tauri/`。
 
 ## 发布
 
 三端安装包统一由 GitHub Actions 构建，本地不需要再出正式包：
 
-1. 更新 `package.json` 的版本号并提交。
-2. 推送 tag（例如 `v1.0.0`）：
+1. 同步版本号（会同时更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`
+   与 `src-tauri/Cargo.toml`）：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+node scripts/sync-version.mjs 1.1.0
 ```
 
-Actions 会自动在 macOS / Windows / Linux 上构建 zsign、pymobiledevice3 后端和应用安装包，
+2. 提交代码并推送 tag：
+
+```bash
+git add .
+git commit -m "release: v1.1.0"
+git tag v1.1.0
+git push origin main
+git push origin v1.1.0
+```
+
+Actions 会自动在 macOS / Windows / Linux 上构建 zsign、pymobiledevice3 后端和 Tauri 安装包，
 完成后创建 GitHub Release，并附上：
 
-- macOS：`ZSign Studio-<version>-arm64.dmg` / `.zip`
-- Windows：`ZSign Studio-<version>-x64.exe`
-- Linux：`ZSign Studio-<version>-x64.AppImage` / `.deb`
+- macOS：`ZSign Studio_<version>_aarch64.dmg`
+- Windows：`ZSign Studio_<version>_x64-setup.exe`
+- Linux：`ZSign Studio_<version>_amd64.AppImage`
 
 也可以在 Actions 页面手动触发 `Build ZSign Studio` 做一次不发布 Release 的验证构建。
 
