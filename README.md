@@ -1,6 +1,6 @@
 # ZSign Studio
 
-[![Build ZSign Studio](https://github.com/WuBarlynn/zsign-studio/actions/workflows/build.yml/badge.svg)](https://github.com/WuBarlynn/zsign-studio/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/WuBarlynn/zsign-studio?label=release)](https://github.com/WuBarlynn/zsign-studio/releases)
 
 跨平台的 iOS IPA 签名与设备安装工作台。基于 [zsign](https://github.com/zhlynn/zsign) 与
 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3)，桌面外壳使用 Tauri 2，
