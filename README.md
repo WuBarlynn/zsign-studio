@@ -93,7 +93,7 @@ Actions 会自动在 macOS / Windows / Linux 上构建 zsign、pymobiledevice3 �
 
 也可以在 Actions 页面手动触发 `Build ZSign Studio` 做一次不发布 Release 的验证构建。
 
-macOS 包使用 ad-hoc 签名，未做 Apple notarization。首次打开如被 Gatekeeper 拦截，
+macOS 包未签名，也未做 Apple notarization。首次打开如被 Gatekeeper 拦截，
 请右键选择「打开」。如果要面向普通用户分发，建议配置 Apple Developer ID 与 notarization。
 
 ## 使用流程
