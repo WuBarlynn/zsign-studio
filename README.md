@@ -32,6 +32,16 @@
 | Windows | 安装 Apple Devices（Microsoft Store）或 iTunes，提供 usbmuxd 与驱动 |
 | Linux | 安装 `usbmuxd`（例如 `sudo apt install usbmuxd`） |
 
+### macOS 首次打开
+
+应用未签名。首次打开前需要移除系统隔离属性：
+
+```bash
+sudo xattr -rd com.apple.quarantine "/Applications/ZSign Studio.app"
+```
+
+如果应用不在「应用程序」目录，请把路径替换为实际路径。
+
 iOS 17+ 无线安装：先用 USB 完成配对，在设备卡片点击「开启无线」，然后断开数据线，
 确保设备和电脑在同一 Wi-Fi。应用会读取当前无线连接状态，已开启时不会重复设置。
 安装时应用会自动尝试 Wi-Fi 直连、macOS 原生隧道和流式安装等通道。
@@ -100,43 +110,10 @@ npm run tauri:build
 也可以按需指定 bundle：`npx tauri build --bundles dmg|nsis|appimage`。
 
 `resources/bin` 不纳入版本库，打包前必须先完成上面两步。GitHub Actions
-（`.github/workflows/build.yml`）已配置三端 Tauri 构建与 tag 发布。
+（`.github/workflows/build.yml`）已配置三端 Tauri 构建。
 
 旧版 Electron 外壳源码保留在 `electron/` 与 `electron.vite.config.ts`，仅用于回退参考；
-正式发布构建统一使用 `src-tauri/`。
-
-## 发布
-
-三端安装包统一由 GitHub Actions 构建，本地不需要再出正式包：
-
-1. 同步版本号（会同时更新 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`
-   与 `src-tauri/Cargo.toml`）：
-
-```bash
-node scripts/sync-version.mjs 1.1.0
-```
-
-2. 提交代码并推送 tag：
-
-```bash
-git add .
-git commit -m "release: v1.1.0"
-git tag v1.1.0
-git push origin main
-git push origin v1.1.0
-```
-
-Actions 会自动在 macOS / Windows / Linux 上构建 zsign、pymobiledevice3 后端和 Tauri 安装包，
-完成后创建 GitHub Release，并附上：
-
-- macOS：`ZSign Studio_<version>_aarch64.dmg`
-- Windows：`ZSign Studio_<version>_x64-setup.exe`
-- Linux：`ZSign Studio_<version>_amd64.AppImage`
-
-也可以在 Actions 页面手动触发 `Build ZSign Studio` 做一次不发布 Release 的验证构建。
-
-macOS 包未签名，也未做 Apple notarization。首次打开如被 Gatekeeper 拦截，
-请右键选择「打开」。如果要面向普通用户分发，建议配置 Apple Developer ID 与 notarization。
+正式构建统一使用 `src-tauri/`。
 
 ## 使用流程
 
