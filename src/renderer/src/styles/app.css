@@ -2594,6 +2594,18 @@ body {
   margin-top: 0;
 }
 
+.pairing-remote-label {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(154, 106, 26, 0.1);
+  color: #9a6a1a;
+  font-size: 8.4px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
 .pairing-source {
   display: flex;
   flex-wrap: wrap;

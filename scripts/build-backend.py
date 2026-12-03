@@ -75,30 +75,41 @@ def main() -> int:
     )
 
     env = {**os.environ, "PYINSTALLER_CONFIG_DIR": str(CACHE)}
-    run(
+    distribution_names = subprocess.check_output(
         [
             str(python),
-            "-m",
-            "PyInstaller",
-            "--onedir",
-            "--name",
-            "pymobiledevice3",
-            "--clean",
-            "--noconfirm",
-            "--collect-submodules",
-            "pymobiledevice3",
-            "--collect-data",
-            "pymobiledevice3",
-            "--distpath",
-            str(DIST),
-            "--workpath",
-            str(WORK),
-            "--specpath",
-            str(SPEC),
-            str(ENTRY),
+            "-c",
+            "import importlib.metadata as m; print(*sorted({d.metadata['Name'] for d in m.distributions() if d.metadata['Name']}), sep=chr(10))",
         ],
-        env=env,
-    )
+        text=True,
+    ).splitlines()
+
+    pyinstaller_args = [
+        str(python),
+        "-m",
+        "PyInstaller",
+        "--onedir",
+        "--name",
+        "pymobiledevice3",
+        "--clean",
+        "--noconfirm",
+        "--collect-submodules",
+        "pymobiledevice3",
+        "--collect-data",
+        "pymobiledevice3",
+        "--collect-submodules",
+        "apple_compress",
+        "--distpath",
+        str(DIST),
+        "--workpath",
+        str(WORK),
+        "--specpath",
+        str(SPEC),
+    ]
+    for name in distribution_names:
+        pyinstaller_args.extend(["--copy-metadata", name])
+    pyinstaller_args.append(str(ENTRY))
+    run(pyinstaller_args, env=env)
 
     source = DIST / "pymobiledevice3"
     if not source.exists():

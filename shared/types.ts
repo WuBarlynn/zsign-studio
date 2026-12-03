@@ -57,8 +57,12 @@ export interface CertAsset {
   isActive: boolean
 }
 
+export type PairingRecordKind = 'classic' | 'remote'
+
 export interface PairingRecordFile {
   udid: string
+  kind: PairingRecordKind
+  remoteId?: string
   fileName: string
   path: string
   size: number

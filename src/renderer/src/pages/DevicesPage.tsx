@@ -66,7 +66,9 @@ export function DevicesPage(): React.JSX.Element {
 
   const pairingByUdid = useMemo(() => {
     const map = new Map<string, (typeof pairing)[number]>()
-    for (const record of pairing) map.set(record.udid, record)
+    for (const record of pairing) {
+      if (record.kind === 'classic') map.set(record.udid, record)
+    }
     return map
   }, [pairing])
 

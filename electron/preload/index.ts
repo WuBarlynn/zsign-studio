@@ -45,9 +45,9 @@ const api: StudioApi = {
   pairing: {
     list: () => ipcRenderer.invoke('pairing:list'),
     pickFile: () => ipcRenderer.invoke('pairing:pick-file'),
-    importFile: (path) => ipcRenderer.invoke('pairing:import-file', path),
-    exportRecord: (udid) => ipcRenderer.invoke('pairing:export', udid),
-    remove: (udid) => ipcRenderer.invoke('pairing:remove', udid),
+    importFile: (path, udid) => ipcRenderer.invoke('pairing:import-file', path, udid),
+    exportRecord: (udid, kind) => ipcRenderer.invoke('pairing:export', udid, kind),
+    remove: (udid, kind) => ipcRenderer.invoke('pairing:remove', udid, kind),
     backup: (udid) => ipcRenderer.invoke('pairing:backup', udid),
     openFolder: () => ipcRenderer.invoke('pairing:open-folder'),
     reveal: (path) => ipcRenderer.invoke('shell:reveal', path)

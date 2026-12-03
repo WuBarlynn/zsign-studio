@@ -10,6 +10,7 @@ import type {
   JobEvent,
   JobState,
   PairingRecordFile,
+  PairingRecordKind,
   SignOptions,
   StudioSettings,
   WindowState
@@ -60,9 +61,9 @@ export interface StudioApi {
   pairing: {
     list(): Promise<PairingRecordFile[]>
     pickFile(): Promise<string | null>
-    importFile(path: string): Promise<PairingRecordFile>
-    exportRecord(udid: string): Promise<string | null>
-    remove(udid: string): Promise<void>
+    importFile(path: string, udid?: string): Promise<PairingRecordFile>
+    exportRecord(udid: string, kind?: PairingRecordKind): Promise<string | null>
+    remove(udid: string, kind?: PairingRecordKind): Promise<void>
     backup(udid: string): Promise<PairingRecordFile>
     openFolder(): Promise<void>
     reveal(path: string): Promise<void>

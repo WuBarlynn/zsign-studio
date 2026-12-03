@@ -5,6 +5,7 @@ import type {
   DeviceConnection,
   ImportCertRequest,
   InstallRequest,
+  PairingRecordKind,
   SignOptions,
   StudioSettings
 } from '../../shared/types'
@@ -190,16 +191,21 @@ export function registerIpcHandlers(): void {
     return result.canceled ? null : result.filePaths[0]
   })
 
-  registerHandle('pairing:import-file', (_event, filePath: unknown) =>
-    importPairingFile(assertString(filePath, '配对文件路径'))
+  registerHandle('pairing:import-file', (_event, filePath: unknown, udidHint: unknown) =>
+    importPairingFile(
+      assertString(filePath, '配对文件路径'),
+      typeof udidHint === 'string' ? udidHint : undefined
+    )
   )
 
   registerHandle('pairing:backup', (_event, udid: unknown) =>
     backupPairRecordAsync(assertString(udid, 'UDID'))
   )
 
-  registerHandle('pairing:export', async (event, udid: unknown) => {
+  registerHandle('pairing:export', async (event, udid: unknown, kind: unknown) => {
     const id = assertString(udid, 'UDID')
+    const recordKind: PairingRecordKind | undefined =
+      kind === 'remote' || kind === 'classic' ? kind : undefined
     const win = requireWindow(event)
     const result = await dialog.showSaveDialog(win, {
       title: '导出配对文件',
@@ -207,12 +213,14 @@ export function registerIpcHandlers(): void {
       filters: [{ name: '配对记录', extensions: ['plist'] }]
     })
     if (result.canceled || !result.filePath) return null
-    exportPairingRecord(id, result.filePath)
+    exportPairingRecord(id, result.filePath, recordKind)
     return result.filePath
   })
 
-  registerHandle('pairing:remove', (_event, udid: unknown) => {
-    removePairingRecordFromLibrary(assertString(udid, 'UDID'))
+  registerHandle('pairing:remove', (_event, udid: unknown, kind: unknown) => {
+    const recordKind: PairingRecordKind | undefined =
+      kind === 'remote' || kind === 'classic' ? kind : undefined
+    removePairingRecordFromLibrary(assertString(udid, 'UDID'), recordKind)
   })
 
   registerHandle('pairing:open-folder', async () => {
