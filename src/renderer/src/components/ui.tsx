@@ -1,5 +1,7 @@
 import React from 'react'
 
+import { useState } from 'react'
+
 type ButtonVariant = 'primary' | 'ghost' | 'subtle' | 'danger' | 'outline'
 type ButtonSize = 'sm' | 'md' | 'lg'
 
@@ -192,13 +194,15 @@ export function AppIcon({
   name?: string
   size?: number
 }): React.JSX.Element {
-  if (src) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (src && failedSrc !== src) {
     return (
       <img
         className="app-icon"
         src={src}
         alt={name ?? '应用图标'}
         style={{ width: size, height: size, borderRadius: Math.round(size * 0.24) }}
+        onError={() => setFailedSrc(src)}
       />
     )
   }

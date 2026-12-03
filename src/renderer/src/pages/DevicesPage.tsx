@@ -136,9 +136,20 @@ export function DevicesPage(): React.JSX.Element {
     await enableWifi(device.udid, device.connection)
   }
 
-  const exportPair = async (udid: string): Promise<void> => {
+  const remotePairingByUdid = useMemo(() => {
+    const map = new Map<string, (typeof pairing)[number]>()
+    for (const record of pairing) {
+      if (record.kind === 'remote' && !map.has(record.udid)) map.set(record.udid, record)
+    }
+    return map
+  }, [pairing])
+
+  const exportPair = async (
+    udid: string,
+    kind?: 'classic' | 'remote'
+  ): Promise<void> => {
     try {
-      const destination = await window.studio.pairing.exportRecord(udid)
+      const destination = await window.studio.pairing.exportRecord(udid, kind)
       if (destination) pushToast('success', '配对文件已导出', destination)
     } catch (err) {
       pushToast('error', '导出配对文件失败', err instanceof Error ? err.message : String(err))
@@ -255,6 +266,7 @@ export function DevicesPage(): React.JSX.Element {
           <div className="device-grid">
             {devices.map((device) => {
               const record = pairingByUdid.get(device.udid)
+              const remoteRecord = remotePairingByUdid.get(device.udid)
               return (
                 <section key={device.udid} className="card device-card">
                   <div className="device-card-head">
@@ -284,13 +296,21 @@ export function DevicesPage(): React.JSX.Element {
                       <Badge variant={record.backedUp ? 'success' : 'outline'} icon={<ShieldCheck size={13} />}>
                         {record.backedUp ? '配对文件已保存' : '已配对'}
                       </Badge>
-                    ) : (
+                    ) : null}
+                    {remoteRecord ? (
+                      <Badge variant="warning" icon={<KeyRound size={13} />}>
+                        iOS 26 配对文件
+                      </Badge>
+                    ) : null}
+                    {!record && !remoteRecord ? (
                       <Badge variant="warning" icon={<KeyRound size={13} />}>
                         未发现配对文件
                       </Badge>
-                    )}
-                    {record ? (
-                      <span className="muted-small">更新于 {formatDateTime(record.modifiedAt)}</span>
+                    ) : null}
+                    {record || remoteRecord ? (
+                      <span className="muted-small">
+                        更新于 {formatDateTime((record ?? remoteRecord)!.modifiedAt)}
+                      </span>
                     ) : null}
                   </div>
 
@@ -329,12 +349,17 @@ export function DevicesPage(): React.JSX.Element {
                     >
                       开启无线
                     </Button>
-                    {record ? (
+                    {record || remoteRecord ? (
                       <>
-                        <Button size="sm" variant="ghost" icon={<FolderOpen size={15} />} onClick={() => void exportPair(device.udid)}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={<FolderOpen size={15} />}
+                          onClick={() => void exportPair(device.udid, record ? 'classic' : 'remote')}
+                        >
                           导出配对
                         </Button>
-                        {!record.backedUp ? (
+                        {record && !record.backedUp ? (
                           <Button size="sm" variant="ghost" onClick={() => void backupPair(device.udid)}>
                             保存到配对库
                           </Button>
