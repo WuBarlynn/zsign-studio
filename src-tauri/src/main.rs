@@ -524,12 +524,16 @@ async fn pairing_pick_file(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
-fn pairing_import_file(
+async fn pairing_import_file(
     app: AppHandle,
     path: String,
     udid: Option<String>,
 ) -> Result<pairing::PairingRecordFile, String> {
-    pairing::import_pairing_file(&app, &path, udid.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        pairing::import_pairing_file(&app, &path, udid.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -581,8 +585,13 @@ fn pairing_remove(
 }
 
 #[tauri::command]
-fn pairing_backup(app: AppHandle, udid: String) -> Result<pairing::PairingRecordFile, String> {
-    pairing::backup_pair_record(&app, &udid, None)
+async fn pairing_backup(
+    app: AppHandle,
+    udid: String,
+) -> Result<pairing::PairingRecordFile, String> {
+    tauri::async_runtime::spawn_blocking(move || pairing::backup_pair_record(&app, &udid, None))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -759,6 +768,11 @@ fn main() {
             }
 
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = window.set_decorations(false);
+                }
+                let _ = window.show();
                 let emitter = window.clone();
                 window.on_window_event(move |event| {
                     if matches!(

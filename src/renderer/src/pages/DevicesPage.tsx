@@ -67,7 +67,7 @@ export function DevicesPage(): React.JSX.Element {
   const pairingByUdid = useMemo(() => {
     const map = new Map<string, (typeof pairing)[number]>()
     for (const record of pairing) {
-      if (record.kind === 'classic') map.set(record.udid, record)
+      if (record.kind === 'classic') map.set(record.udid.toLowerCase(), record)
     }
     return map
   }, [pairing])
@@ -139,7 +139,9 @@ export function DevicesPage(): React.JSX.Element {
   const remotePairingByUdid = useMemo(() => {
     const map = new Map<string, (typeof pairing)[number]>()
     for (const record of pairing) {
-      if (record.kind === 'remote' && !map.has(record.udid)) map.set(record.udid, record)
+      if (record.kind === 'remote' && !map.has(record.udid.toLowerCase())) {
+        map.set(record.udid.toLowerCase(), record)
+      }
     }
     return map
   }, [pairing])
@@ -265,8 +267,8 @@ export function DevicesPage(): React.JSX.Element {
         <>
           <div className="device-grid">
             {devices.map((device) => {
-              const record = pairingByUdid.get(device.udid)
-              const remoteRecord = remotePairingByUdid.get(device.udid)
+              const record = pairingByUdid.get(device.udid.toLowerCase())
+              const remoteRecord = remotePairingByUdid.get(device.udid.toLowerCase())
               return (
                 <section key={device.udid} className="card device-card">
                   <div className="device-card-head">

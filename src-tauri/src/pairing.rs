@@ -88,6 +88,16 @@ fn string_value(dict: &plist::Dictionary, key: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// Pairing records store certificates and private keys as plist `<data>`
+/// values, so a string-only check would reject valid classic records.
+fn has_plist_value(dict: &plist::Dictionary, key: &str) -> bool {
+    match dict.get(key) {
+        Some(Value::String(value)) => !value.trim().is_empty(),
+        Some(Value::Data(value)) => !value.is_empty(),
+        _ => false,
+    }
+}
+
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -282,6 +292,21 @@ pub fn import_pairing_file(
         .trim_start_matches("remote_")
         .to_string();
 
+    let base_is_udid = is_valid_udid(&file_base);
+    let mut resolved_hint = hint.map(str::to_string);
+    if resolved_hint.is_none() && !base_is_udid {
+        resolved_hint = crate::backend::single_device_hint(app);
+    }
+    let hint = resolved_hint.as_deref();
+    let canonical_key = |base: &str| -> String {
+        if let Some(hint) = hint {
+            if is_valid_udid(base) && base.eq_ignore_ascii_case(hint) {
+                return hint.to_string();
+            }
+        }
+        base.to_string()
+    };
+
     let remote_id = string_value(&data, "identifier").unwrap_or_default();
     let is_remote = !remote_id.is_empty()
         && data.contains_key("public_key")
@@ -291,8 +316,8 @@ pub fn import_pairing_file(
         if !is_remote_id(&remote_id) {
             return Err("iOS 26 配对文件中的 identifier 无效".to_string());
         }
-        let key = if is_valid_udid(&file_base) {
-            file_base
+        let key = if base_is_udid {
+            canonical_key(&file_base)
         } else if let Some(hint) = hint {
             hint.to_string()
         } else {
@@ -318,10 +343,10 @@ pub fn import_pairing_file(
         });
     }
 
-    let has_key_material = string_value(&data, "HostPrivateKey").is_some()
-        || string_value(&data, "HostCertificate").is_some()
-        || string_value(&data, "DeviceCertificate").is_some();
-    if !has_key_material || string_value(&data, "HostID").is_none() {
+    let has_key_material = has_plist_value(&data, "HostPrivateKey")
+        || has_plist_value(&data, "HostCertificate")
+        || has_plist_value(&data, "DeviceCertificate");
+    if !has_key_material || !has_plist_value(&data, "HostID") {
         return Err(
             "该 plist 不是有效的配对记录：经典记录需包含 HostID / HostPrivateKey；iOS 26 记录需包含 identifier / public_key / private_key"
                 .to_string(),
@@ -329,21 +354,21 @@ pub fn import_pairing_file(
     }
 
     let mut udid = file_base.clone();
-    if !is_valid_udid(&udid) {
-        if let Some(hint) = hint {
-            udid = hint.to_string();
-        } else {
-            let from_plist = string_value(&data, "UDID")
-                .or_else(|| string_value(&data, "UniqueDeviceID"))
-                .or_else(|| string_value(&data, "Identifier"));
-            match from_plist {
-                Some(value) if is_valid_udid(&value) => udid = value,
-                _ => {
-                    return Err(
-                        "无法判断配对文件对应的设备 UDID。请连接该设备后重新导入，或把文件重命名为「设备UDID.plist」/「remote_设备UDID.plist」"
-                            .to_string(),
-                    )
-                }
+    if is_valid_udid(&udid) {
+        udid = canonical_key(&udid);
+    } else if let Some(hint) = hint {
+        udid = hint.to_string();
+    } else {
+        let from_plist = string_value(&data, "UDID")
+            .or_else(|| string_value(&data, "UniqueDeviceID"))
+            .or_else(|| string_value(&data, "Identifier"));
+        match from_plist {
+            Some(value) if is_valid_udid(&value) => udid = value,
+            _ => {
+                return Err(
+                    "无法判断配对文件对应的设备 UDID。请连接该设备后重新导入，或把文件重命名为「设备UDID.plist」/「remote_设备UDID.plist」"
+                        .to_string(),
+                )
             }
         }
     }
@@ -469,4 +494,40 @@ pub fn backup_pair_record(
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn accepts_data_values_in_classic_pair_records() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>HostID</key><string>B43E3C86-BB96-9039-56A0-92F95E75D984</string>
+  <key>HostPrivateKey</key><data>AAAA</data>
+  <key>HostCertificate</key><data>AAAA</data>
+  <key>DeviceCertificate</key><data>AAAA</data>
+</dict>
+</plist>"#;
+        let dict = Value::from_reader(Cursor::new(xml.as_bytes()))
+            .expect("plist should parse")
+            .into_dictionary()
+            .expect("root should be a dictionary");
+        assert!(has_plist_value(&dict, "HostID"));
+        assert!(has_plist_value(&dict, "HostPrivateKey"));
+        assert!(has_plist_value(&dict, "HostCertificate"));
+        assert!(has_plist_value(&dict, "DeviceCertificate"));
+    }
+
+    #[test]
+    fn validates_udid_formats() {
+        assert!(is_valid_udid("00008150-001A78502E28C01C"));
+        assert!(is_valid_udid("00008150001A78502E28C01C"));
+        assert!(!is_valid_udid("pairingFile"));
+        assert!(!is_valid_udid("ddeaf073-aeb2-3607-a8f9-5aaf694d89a5"));
+    }
 }

@@ -181,8 +181,7 @@ fn parse_device_list(stdout: &str) -> Result<Vec<IosDevice>, String> {
     Ok(items.iter().filter_map(map_device).collect())
 }
 
-pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
-    let result = run_backend(
+pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {    let result = run_backend(
         app,
         &["usbmux".to_string(), "list".to_string()],
         RunOptions {
@@ -243,6 +242,34 @@ pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
     } else {
         message
     })
+}
+
+/// Returns the UDID of the only connected device. Used when importing a
+/// pairing record that does not carry a device UDID in its file name.
+pub fn single_device_hint(app: &AppHandle) -> Option<String> {
+    let result = run_backend(
+        app,
+        &[
+            "usbmux".to_string(),
+            "list".to_string(),
+            "--simple".to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(12)),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    if result.code != 0 {
+        return None;
+    }
+    let parsed = serde_json::from_str::<Value>(result.stdout.trim()).ok()?;
+    let items = parsed.as_array()?;
+    if items.len() == 1 {
+        items[0].as_str().map(str::to_string)
+    } else {
+        None
+    }
 }
 
 fn job_line_handler(job: &Arc<Job>) -> LineHandler {

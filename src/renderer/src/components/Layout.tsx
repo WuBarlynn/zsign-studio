@@ -26,18 +26,11 @@ export function TitleBar(): React.JSX.Element {
   const envOk = env?.items.every((item) => item.ok)
 
   return (
-    <header className={isMac ? 'titlebar titlebar-mac' : 'titlebar'}>
-      <div
-        className="titlebar-drag"
-        onDoubleClick={
-          isMac
-            ? undefined
-            : (event) => {
-                if ((event.target as HTMLElement).closest('button')) return
-                void window.studio.app.toggleMaximize()
-              }
-        }
-      >
+    <header
+      className={isMac ? 'titlebar titlebar-mac' : 'titlebar'}
+      data-tauri-drag-region="deep"
+    >
+      <div className="titlebar-drag" data-tauri-drag-region="deep">
         <div className="topbar-brand">
           <LogoMark size={20} />
           <span className="topbar-name">ZSign Studio</span>

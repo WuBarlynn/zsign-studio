@@ -101,9 +101,14 @@ export function SignPage(): React.JSX.Element {
   }, [settings])
 
   useEffect(() => {
-    if (!deviceUdid && devices.length > 0) {
-      setDeviceUdid(devices[0].udid)
+    if (!deviceUdid) {
+      if (devices.length > 0) setDeviceUdid(devices[0].udid)
+      return
     }
+    const match = devices.find(
+      (device) => device.udid.toLowerCase() === deviceUdid.toLowerCase()
+    )
+    if (match && match.udid !== deviceUdid) setDeviceUdid(match.udid)
   }, [devices, deviceUdid])
 
   useEffect(() => {
@@ -115,7 +120,10 @@ export function SignPage(): React.JSX.Element {
     [activeCert, certId, certs, mode]
   )
   const selectedDevice = useMemo(
-    () => devices.find((device) => device.udid === deviceUdid),
+    () =>
+      devices.find(
+        (device) => device.udid.toLowerCase() === (deviceUdid ?? '').toLowerCase()
+      ),
     [deviceUdid, devices]
   )
 
