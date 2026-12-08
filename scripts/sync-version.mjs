@@ -30,7 +30,22 @@ function updateCargoToml() {
   console.log(`[version] src-tauri/Cargo.toml -> ${version}`)
 }
 
+function updateCargoLock() {
+  const file = path.join(root, 'src-tauri', 'Cargo.lock')
+  const text = fs.readFileSync(file, 'utf8')
+  const next = text.replace(
+    /(\[\[package\]\]\nname = "zsign-studio"\nversion = ")[^"]*(")/,
+    `$1${version}$2`
+  )
+  if (next === text && !text.includes(`name = "zsign-studio"\nversion = "${version}"`)) {
+    throw new Error('failed to update src-tauri/Cargo.lock version')
+  }
+  fs.writeFileSync(file, next)
+  console.log(`[version] src-tauri/Cargo.lock -> ${version}`)
+}
+
 updateJson('package.json')
 updateJson('package-lock.json')
 updateJson('src-tauri/tauri.conf.json')
 updateCargoToml()
+updateCargoLock()
