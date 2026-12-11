@@ -1,6 +1,6 @@
 [package]
 name = "zsign-studio"
-version = "1.1.1"
+version = "1.1.2"
 description = "ZSign Studio - iOS IPA signing and device installation workbench"
 authors = ["ZSign Studio"]
 edition = "2021"
