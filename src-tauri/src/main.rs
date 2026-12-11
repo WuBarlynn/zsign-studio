@@ -761,6 +761,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             paths::ensure_app_dirs(&handle);
+            pairing::sync_library_to_home(&handle);
             let loaded = settings::load_settings(&handle);
             {
                 let state = app.state::<SettingsState>();

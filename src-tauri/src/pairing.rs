@@ -429,6 +429,37 @@ pub fn export_pairing_record(
     copy_pair_record(&source, Path::new(destination))
 }
 
+/// Makes pairing records imported by older builds available to the
+/// pymobiledevice3 backend without overwriting newer local records.
+pub fn sync_library_to_home(app: &AppHandle) {
+    let library = pairing_library_dir(app);
+    let home = pairing_home_dir(app);
+    let Ok(entries) = fs::read_dir(library) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let is_plist = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.eq_ignore_ascii_case("plist"))
+            .unwrap_or(false);
+        if !is_plist {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let target = home.join(name);
+        if !target.exists() {
+            let _ = copy_pair_record(&path, &target);
+        }
+    }
+}
+
 pub fn remove_pairing_record_from_library(
     app: &AppHandle,
     udid: &str,

@@ -181,73 +181,200 @@ fn parse_device_list(stdout: &str) -> Result<Vec<IosDevice>, String> {
     Ok(items.iter().filter_map(map_device).collect())
 }
 
-pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {    let result = run_backend(
+fn parse_bonjour_list(stdout: &str) -> Vec<IosDevice> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let parsed: Value = match serde_json::from_str(trimmed) {
+        Ok(value) => value,
+        Err(_) => {
+            let Some(start) = trimmed.rfind('[') else {
+                return Vec::new();
+            };
+            serde_json::from_str(&trimmed[start..]).unwrap_or(Value::Null)
+        }
+    };
+    parsed
+        .as_array()
+        .map(|items| items.iter().filter_map(map_bonjour_device).collect())
+        .unwrap_or_default()
+}
+
+fn map_bonjour_device(raw: &Value) -> Option<IosDevice> {
+    let udid = raw
+        .get("UniqueDeviceID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            raw.get("UDID")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })?;
+    let product_type = raw
+        .get("ProductType")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(IosDevice {
+        udid: udid.to_string(),
+        name: raw
+            .get("DeviceName")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("iOS 设备")
+            .to_string(),
+        device_class: raw
+            .get("DeviceClass")
+            .and_then(Value::as_str)
+            .unwrap_or("iPhone")
+            .to_string(),
+        product_type: product_type.clone(),
+        product_version: raw
+            .get("ProductVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        build_version: raw
+            .get("BuildVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        connection: "Network".to_string(),
+        model_name: device_marketing_name(&product_type),
+    })
+}
+
+fn list_bonjour_devices(app: &AppHandle) -> Vec<IosDevice> {
+    let result = run_backend(
+        app,
+        &[
+            "bonjour".to_string(),
+            "mobdev2".to_string(),
+            "--timeout".to_string(),
+            "2".to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(8)),
+            ..Default::default()
+        },
+    );
+    match result {
+        Ok(result) if result.code == 0 => parse_bonjour_list(&result.stdout),
+        _ => Vec::new(),
+    }
+}
+
+pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
+    let mut devices: Vec<IosDevice> = Vec::new();
+    let mut usbmux_error: Option<String> = None;
+
+    match run_backend(
         app,
         &["usbmux".to_string(), "list".to_string()],
         RunOptions {
             timeout: Some(Duration::from_secs(40)),
             ..Default::default()
         },
-    )?;
-
-    if result.code == 0 {
-        if let Ok(devices) = parse_device_list(&result.stdout) {
-            return Ok(devices);
+    ) {
+        Ok(result) if result.code == 0 => match parse_device_list(&result.stdout) {
+            Ok(list) => devices.extend(list),
+            Err(err) => usbmux_error = Some(err),
+        },
+        Ok(result) => {
+            let message = tail_lines(
+                if result.stderr.trim().is_empty() {
+                    &result.stdout
+                } else {
+                    &result.stderr
+                },
+                6,
+            );
+            usbmux_error = Some(if message.is_empty() {
+                "无法获取设备列表，请确认已安装 usbmuxd / Apple 移动设备支持".to_string()
+            } else {
+                message
+            });
         }
+        Err(err) => usbmux_error = Some(err),
     }
 
-    let simple = run_backend(
-        app,
-        &[
-            "usbmux".to_string(),
-            "list".to_string(),
-            "--simple".to_string(),
-        ],
-        RunOptions {
-            timeout: Some(Duration::from_secs(20)),
-            ..Default::default()
-        },
-    )?;
-    if simple.code == 0 {
-        if let Ok(parsed) = serde_json::from_str::<Value>(simple.stdout.trim()) {
-            if let Some(items) = parsed.as_array() {
-                return Ok(items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|udid| IosDevice {
-                        udid: udid.to_string(),
-                        name: "iOS 设备".to_string(),
-                        device_class: "iPhone".to_string(),
-                        product_type: String::new(),
-                        product_version: String::new(),
-                        build_version: String::new(),
-                        connection: "unknown".to_string(),
-                        model_name: "iOS 设备".to_string(),
-                    })
-                    .collect());
+    if devices.is_empty() {
+        if let Ok(simple) = run_backend(
+            app,
+            &[
+                "usbmux".to_string(),
+                "list".to_string(),
+                "--simple".to_string(),
+            ],
+            RunOptions {
+                timeout: Some(Duration::from_secs(20)),
+                ..Default::default()
+            },
+        ) {
+            if simple.code == 0 {
+                if let Ok(parsed) = serde_json::from_str::<Value>(simple.stdout.trim()) {
+                    if let Some(items) = parsed.as_array() {
+                        devices.extend(items.iter().filter_map(Value::as_str).map(|udid| IosDevice {
+                            udid: udid.to_string(),
+                            name: "iOS 设备".to_string(),
+                            device_class: "iPhone".to_string(),
+                            product_type: String::new(),
+                            product_version: String::new(),
+                            build_version: String::new(),
+                            connection: "unknown".to_string(),
+                            model_name: "iOS 设备".to_string(),
+                        }));
+                    }
+                }
             }
         }
     }
 
-    let message = tail_lines(
-        if result.stderr.trim().is_empty() {
-            &result.stdout
-        } else {
-            &result.stderr
-        },
-        6,
-    );
-    Err(if message.is_empty() {
-        "无法获取设备列表，请确认已安装 usbmuxd / Apple 移动设备支持".to_string()
-    } else {
-        message
-    })
+    let has_network_device = devices
+        .iter()
+        .any(|device| device.connection == "Network");
+    if !has_network_device {
+        for device in list_bonjour_devices(app) {
+            if let Some(existing) = devices
+                .iter_mut()
+                .find(|item| item.udid.eq_ignore_ascii_case(&device.udid))
+            {
+                if existing.connection == "unknown" {
+                    *existing = device;
+                }
+            } else {
+                devices.push(device);
+            }
+        }
+    }
+
+    fn connection_rank(connection: &str) -> u8 {
+        match connection {
+            "USB" => 0,
+            "Network" => 1,
+            _ => 2,
+        }
+    }
+    devices.sort_by_key(|device| connection_rank(&device.connection));
+
+    if !devices.is_empty() {
+        return Ok(devices);
+    }
+    if let Some(error) = usbmux_error {
+        if !error.trim().is_empty() {
+            return Err(error);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// Returns the UDID of the only connected device. Used when importing a
 /// pairing record that does not carry a device UDID in its file name.
 pub fn single_device_hint(app: &AppHandle) -> Option<String> {
-    let result = run_backend(
+    if let Ok(result) = run_backend(
         app,
         &[
             "usbmux".to_string(),
@@ -258,15 +385,23 @@ pub fn single_device_hint(app: &AppHandle) -> Option<String> {
             timeout: Some(Duration::from_secs(12)),
             ..Default::default()
         },
-    )
-    .ok()?;
-    if result.code != 0 {
-        return None;
+    ) {
+        if result.code == 0 {
+            if let Ok(parsed) = serde_json::from_str::<Value>(result.stdout.trim()) {
+                if let Some(items) = parsed.as_array() {
+                    if items.len() == 1 {
+                        return items[0].as_str().map(str::to_string);
+                    }
+                    if !items.is_empty() {
+                        return None;
+                    }
+                }
+            }
+        }
     }
-    let parsed = serde_json::from_str::<Value>(result.stdout.trim()).ok()?;
-    let items = parsed.as_array()?;
-    if items.len() == 1 {
-        items[0].as_str().map(str::to_string)
+    let devices = list_bonjour_devices(app);
+    if devices.len() == 1 {
+        Some(devices[0].udid.clone())
     } else {
         None
     }
