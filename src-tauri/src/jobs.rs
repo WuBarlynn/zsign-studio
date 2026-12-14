@@ -100,6 +100,17 @@ fn blocks_new_job(status: &str) -> bool {
     status == "running" || status == "canceling"
 }
 
+/// Bounds the per-job log buffer so a chatty tool cannot grow memory without limit.
+const MAX_LOG_LINES: usize = 4000;
+
+fn push_log_line(lines: &mut Vec<JobLogLine>, entry: JobLogLine) {
+    lines.push(entry);
+    if lines.len() > MAX_LOG_LINES {
+        let excess = lines.len() - MAX_LOG_LINES;
+        lines.drain(0..excess);
+    }
+}
+
 impl Job {
     fn emit_state(&self) {
         let (seq, snapshot) = {
@@ -143,11 +154,7 @@ impl Job {
         };
         {
             let mut lines = self.lines.lock().unwrap();
-            lines.push(entry.clone());
-            if lines.len() > 4000 {
-                let excess = lines.len() - 4000;
-                lines.drain(0..excess);
-            }
+            push_log_line(&mut lines, entry.clone());
         }
         // Batched by the flusher thread so chatty tools cannot flood the webview.
         self.pending.lock().unwrap().push(entry);
@@ -372,7 +379,31 @@ pub fn report_job_failure(job: &Arc<Job>, message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{blocks_new_job, InstalledInfo, JobResult, JobState};
+    use super::{
+        blocks_new_job, push_log_line, InstalledInfo, JobLogLine, JobResult, JobState,
+        MAX_LOG_LINES,
+    };
+
+    #[test]
+    fn keeps_only_the_newest_log_lines() {
+        let mut lines = Vec::new();
+        for index in 0..(MAX_LOG_LINES + 25) {
+            push_log_line(
+                &mut lines,
+                JobLogLine {
+                    job_id: "job-1".to_string(),
+                    line: format!("line {index}"),
+                    stream: "stdout".to_string(),
+                },
+            );
+        }
+        assert_eq!(lines.len(), MAX_LOG_LINES);
+        assert_eq!(lines[0].line, "line 25");
+        assert_eq!(
+            lines[MAX_LOG_LINES - 1].line,
+            format!("line {}", MAX_LOG_LINES + 24)
+        );
+    }
 
     #[test]
     fn blocks_new_jobs_while_running_or_canceling() {

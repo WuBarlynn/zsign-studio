@@ -32,6 +32,7 @@ import {
   type SignDraft
 } from '../lib/sign-draft'
 import { isJobBusy } from '../lib/job-status'
+import { appendLogLines, limitLogLines } from '../lib/job-log'
 import {
   DEVICE_BURST_WINDOW,
   baseDevicePollDelay,
@@ -140,8 +141,6 @@ interface StudioContextValue {
 }
 
 const StudioContext = createContext<StudioContextValue | null>(null)
-
-const MAX_JOB_LOG_LINES = 1500
 
 function isJobTerminal(status: JobStatus): boolean {
   return status === 'success' || status === 'failed' || status === 'canceled'
@@ -419,9 +418,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         try {
           const lines = await window.studio.jobs.logs(job.jobId)
           if (activeJobRef.current?.jobId !== job.jobId) return
-          setJobLogs((prev) =>
-            prev.length >= lines.length ? prev : lines.slice(-MAX_JOB_LOG_LINES)
-          )
+          setJobLogs((prev) => (prev.length >= lines.length ? prev : limitLogLines(lines)))
         } catch {
           // The live stream still fills in as events arrive.
         }
@@ -541,10 +538,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         const incoming =
           event.type === 'logs' ? (event.lines ?? []) : event.line ? [event.line] : []
         if (incoming.length === 0) return
-        setJobLogs((prev) => {
-          const next = [...prev, ...incoming]
-          return next.length > MAX_JOB_LOG_LINES ? next.slice(-MAX_JOB_LOG_LINES) : next
-        })
+        setJobLogs((prev) => appendLogLines(prev, incoming))
         return
       }
       if (event.type !== 'state' || !event.state) return
@@ -683,7 +677,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
               })
             }
             const logs = await window.studio.jobs.logs(restored.jobId)
-            setJobLogs(logs.slice(-MAX_JOB_LOG_LINES))
+            setJobLogs(limitLogLines(logs))
           }
         }
       } catch (err) {
