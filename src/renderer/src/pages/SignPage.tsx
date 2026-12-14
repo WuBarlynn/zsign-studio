@@ -12,10 +12,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Smartphone,
+  Trash2,
   Wand2,
   X
 } from 'lucide-react'
-import { useStudio } from '../state/StudioContext'
+import { useStudio, type SignArtifact } from '../state/StudioContext'
 import { PageHeader } from '../components/Layout'
 import { Badge, Button, EmptyState, Field, Segmented, Spinner, Switch } from '../components/ui'
 import { DropZone } from '../components/DropZone'
@@ -23,17 +24,28 @@ import { AppIcon } from '../components/ui'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import { JobProgress } from '../components/JobProgress'
 import { CopyButton } from '../components/CopyButton'
-import { Modal, ConfirmDialog } from '../components/Modal'
+import { Modal, ConfirmDialog, PromptDialog } from '../components/Modal'
 import {
   deviceChannelLabel,
   expiryLabel,
   expiryTone,
   formatBytes,
+  formatClock,
   shortUdid
 } from '../lib/format'
 import { resolveVersionAndBuild } from '../lib/sign-version'
 import { isJobBusy } from '../lib/job-status'
 import { retryArtifactDecision } from '../lib/artifact'
+import {
+  applyPreset,
+  parsePresets,
+  presetDiff,
+  presetFromDraft,
+  serializePresets,
+  upsertPreset,
+  PRESET_STORAGE_KEY,
+  type SignPreset
+} from '../lib/presets'
 import type { SignMode } from '../lib/sign-draft'
 import type { PreflightIssue, PreflightResult } from '@shared/types'
 
@@ -66,7 +78,10 @@ export function SignPage(): React.JSX.Element {
     dismissStashedDraft,
     jobSourceName,
     signArtifact,
-    clearSignArtifact
+    recentArtifacts,
+    clearSignArtifact,
+    removeRecentArtifact,
+    updateArtifactPath
   } = useStudio()
 
   const [password, setPassword] = useState('')
@@ -75,6 +90,14 @@ export function SignPage(): React.JSX.Element {
   const [lastInstallRequested, setLastInstallRequested] = useState(false)
   const [outputConflictOpen, setOutputConflictOpen] = useState(false)
   const [retryTargetOpen, setRetryTargetOpen] = useState(false)
+  const [installCandidate, setInstallCandidate] = useState<SignArtifact | null>(null)
+  const [presets, setPresets] = useState<SignPreset[]>(() =>
+    parsePresets(localStorage.getItem(PRESET_STORAGE_KEY))
+  )
+  const [savePresetOpen, setSavePresetOpen] = useState(false)
+  const [pendingPreset, setPendingPreset] = useState<SignPreset | null>(null)
+  const [missingArtifacts, setMissingArtifacts] = useState<Record<string, boolean>>({})
+  const [artifactCheckTick, setArtifactCheckTick] = useState(0)
   const syncedOutputJob = useRef<string | null>(null)
   const [preflight, setPreflight] = useState<PreflightResult | null>(null)
   const preflightRequestId = useRef(0)
@@ -120,6 +143,44 @@ export function SignPage(): React.JSX.Element {
     updateSignDraft({ certId: '' })
     pushToast('warning', '所选证书已被删除', '请重新选择签名证书')
   }, [certId, certs, loading.certs, pushToast, updateSignDraft])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PRESET_STORAGE_KEY, serializePresets(presets))
+    } catch {
+      // Storage may be full or blocked; presets then last only for this window.
+    }
+  }, [presets])
+
+  useEffect(() => {
+    // Files may be moved while the window is in the background.
+    const onFocus = (): void => setArtifactCheckTick((tick) => tick + 1)
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    if (recentArtifacts.length === 0) {
+      setMissingArtifacts({})
+      return
+    }
+    void (async () => {
+      const entries = await Promise.all(
+        recentArtifacts.map(async (item) => {
+          try {
+            return [item.path, !(await window.studio.sign.checkOutput(item.path))] as const
+          } catch {
+            return [item.path, false] as const
+          }
+        })
+      )
+      if (!cancelled) setMissingArtifacts(Object.fromEntries(entries))
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [recentArtifacts, artifactCheckTick])
 
   useEffect(() => {
     if (!deviceUdid) {
@@ -408,34 +469,145 @@ export function SignPage(): React.JSX.Element {
     await submitSign(overwrite)
   }
 
-  const retryArtifactInstall = async (force = false): Promise<void> => {
-    if (!signArtifact) return
-    const decision = retryArtifactDecision(signArtifact.udid, selectedDevice?.udid)
+  const performArtifactInstall = async (artifact: SignArtifact): Promise<void> => {
+    if (!selectedDevice) return
+    let exists = false
+    try {
+      exists = await window.studio.sign.checkOutput(artifact.path)
+    } catch {
+      exists = false
+    }
+    if (!exists) {
+      setMissingArtifacts((prev) => ({ ...prev, [artifact.path]: true }))
+      pushToast('error', '签名产物已不可用', '文件可能已被移动或删除，请重新定位或重新签名')
+      return
+    }
+    setRetryTargetOpen(false)
+    setInstallCandidate(null)
+    await startInstall({
+      ipaPath: artifact.path,
+      udid: selectedDevice.udid,
+      connection: selectedDevice.connection,
+      productVersion: selectedDevice.productVersion
+    })
+  }
+
+  const requestArtifactInstall = (artifact: SignArtifact, force = false): void => {
+    const decision = retryArtifactDecision(artifact.udid, selectedDevice?.udid)
     if (decision === 'blocked-no-device' || !selectedDevice) {
       pushToast('warning', '没有可安装的设备', '请连接原目标设备，或在安装目标中选择新设备')
       return
     }
     if (decision === 'confirm-target' && !force) {
+      setInstallCandidate(artifact)
       setRetryTargetOpen(true)
       return
     }
-    let exists = false
+    void performArtifactInstall(artifact)
+  }
+
+  const revealArtifact = async (artifact: SignArtifact): Promise<void> => {
     try {
-      exists = await window.studio.sign.checkOutput(signArtifact.path)
-    } catch {
-      exists = false
+      await window.studio.ipa.reveal(artifact.path)
+    } catch (err) {
+      let missing = false
+      try {
+        missing = !(await window.studio.sign.checkOutput(artifact.path))
+      } catch {
+        missing = false
+      }
+      if (missing) {
+        setMissingArtifacts((prev) => ({ ...prev, [artifact.path]: true }))
+      }
+      pushToast(
+        'error',
+        missing ? '产物文件已移动或删除' : '无法显示文件',
+        missing ? '可点击“重新定位”指向新的文件位置' : err instanceof Error ? err.message : String(err)
+      )
     }
-    if (!exists) {
-      pushToast('error', '签名产物已不可用', '文件可能已被移动或删除，请重新签名')
+  }
+
+  const reloadArtifactSource = async (artifact: SignArtifact): Promise<void> => {
+    if (!artifact.sourcePath) {
+      pushToast('warning', '没有源文件记录', '可点击“更换 IPA”重新选择源文件')
       return
     }
-    setRetryTargetOpen(false)
-    await startInstall({
-      ipaPath: signArtifact.path,
-      udid: selectedDevice.udid,
-      connection: selectedDevice.connection,
-      productVersion: selectedDevice.productVersion
+    const info = await openIpa(artifact.sourcePath)
+    if (!info) pushToast('warning', '源文件不可用', '原 IPA 可能已被移动或删除')
+  }
+
+  /** A relocated file must still be the app this record was signed for. */
+  const relocateArtifact = async (artifact: SignArtifact): Promise<void> => {
+    const path = await window.studio.ipa.pick()
+    if (!path) return
+    try {
+      const info = await window.studio.ipa.inspect(path)
+      const mismatch = artifact.bundleId
+        ? info.bundleId !== artifact.bundleId
+        : Boolean(artifact.appName && info.name !== artifact.appName)
+      if (mismatch) {
+        pushToast(
+          'error',
+          '文件与记录不匹配',
+          `选择的是 ${info.name}（${info.bundleId}），记录为 ${artifact.appName ?? '未知应用'}（${artifact.bundleId ?? '未知 ID'}）`
+        )
+        return
+      }
+      updateArtifactPath(artifact.path, path, info.size)
+      setMissingArtifacts((prev) => ({ ...prev, [path]: false }))
+      pushToast('success', '产物已重新定位', path)
+    } catch (err) {
+      pushToast('error', '无法读取所选文件', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const presetCertLabel = (id: string): string => {
+    if (!id) return '未选择'
+    return certs.find((cert) => cert.id === id)?.displayName ?? '已删除证书'
+  }
+
+  const pendingPresetDiff = pendingPreset
+    ? presetDiff(pendingPreset, signDraft, {
+        currentAppBundleId: selectedIpa?.bundleId,
+        certIds: certs.map((cert) => cert.id),
+        certLabel: presetCertLabel
+      })
+    : null
+
+  const savePreset = (name: string): void => {
+    if (!selectedIpa) return
+    const preset = presetFromDraft(signDraft, {
+      id: crypto.randomUUID(),
+      name,
+      appBundleId: selectedIpa.bundleId
     })
+    setPresets(upsertPreset(presets, preset))
+    setSavePresetOpen(false)
+    pushToast(
+      'success',
+      '预设已保存',
+      `${preset.name} · ${preset.mode === 'cert' ? presetCertLabel(preset.certId) : 'Ad-hoc'}`
+    )
+  }
+
+  const applyPendingPreset = (): void => {
+    if (!pendingPreset) return
+    const missingCert = Boolean(pendingPresetDiff?.missingCert)
+    updateSignDraft((draft) => {
+      const next = applyPreset(draft, pendingPreset)
+      return missingCert ? { ...next, certId: '' } : next
+    })
+    setPendingPreset(null)
+    if (missingCert) {
+      pushToast('warning', '预设中的证书已删除', '请重新选择签名证书')
+    } else {
+      pushToast('success', '已套用预设', pendingPreset.name)
+    }
+  }
+
+  const deletePreset = (preset: SignPreset): void => {
+    setPresets((prev) => prev.filter((item) => item.id !== preset.id))
+    pushToast('info', '预设已删除', preset.name)
   }
 
   const chooseOutput = async (): Promise<void> => {
@@ -657,7 +829,7 @@ export function SignPage(): React.JSX.Element {
                   <Button
                     size="sm"
                     variant="subtle"
-                    onClick={() => void retryArtifactInstall()}
+                    onClick={() => signArtifact && requestArtifactInstall(signArtifact)}
                     disabled={busy || !selectedDevice}
                     title={
                       !selectedDevice
@@ -966,6 +1138,57 @@ export function SignPage(): React.JSX.Element {
           <section className="card side-card">
             <div className="side-card-head">
               <div>
+                <h2>签名预设</h2>
+                <p>复用证书与包选项</p>
+              </div>
+              <Button
+                size="sm"
+                variant="subtle"
+                icon={<Plus size={14} />}
+                onClick={() => setSavePresetOpen(true)}
+                disabled={!selectedIpa || busy}
+                title={!selectedIpa ? '请先载入 IPA' : '把当前证书与选项保存为预设'}
+              >
+                保存
+              </Button>
+            </div>
+            {presets.length === 0 ? (
+              <p className="side-hint">
+                预设只保存证书与包选项，不包含密码、输出路径或安装目标。
+              </p>
+            ) : (
+              <div className="preset-list">
+                {presets.map((preset) => (
+                  <div className="preset-row" key={preset.id}>
+                    <button
+                      className="preset-main"
+                      onClick={() => setPendingPreset(preset)}
+                      disabled={busy}
+                      title={`套用「${preset.name}」`}
+                    >
+                      <strong>{preset.name}</strong>
+                      <span>
+                        {preset.mode === 'cert' ? presetCertLabel(preset.certId) : 'Ad-hoc 签名'}
+                        {preset.appBundleId ? ` · ${preset.appBundleId}` : ''}
+                      </span>
+                    </button>
+                    <button
+                      className="icon-btn"
+                      aria-label={`删除预设 ${preset.name}`}
+                      onClick={() => deletePreset(preset)}
+                      disabled={busy}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="card side-card">
+            <div className="side-card-head">
+              <div>
                 <h2>安装目标</h2>
                 <p>签名完成后直接安装到设备</p>
               </div>
@@ -1119,6 +1342,91 @@ export function SignPage(): React.JSX.Element {
               </div>
             )}
           </section>
+
+          <section className="card side-card">
+            <div className="side-card-head">
+              <div>
+                <h2>最近产物</h2>
+                <p>仅本次会话，不会删除文件</p>
+              </div>
+            </div>
+            {recentArtifacts.length === 0 ? (
+              <p className="side-hint">
+                完成一次签名后，可以在这里仅安装、载入源文件或重新定位已移动的产物。
+              </p>
+            ) : (
+              <div className="recent-list">
+                {recentArtifacts.map((item) => {
+                  const missing = Boolean(missingArtifacts[item.path])
+                  const isCurrent = signArtifact?.path === item.path
+                  return (
+                    <div
+                      className={isCurrent ? 'recent-row recent-row-current' : 'recent-row'}
+                      key={item.path}
+                    >
+                      <div className="recent-head">
+                        <strong>{item.appName ?? item.path.split('/').pop()}</strong>
+                        <span>{formatClock(item.createdAt)}</span>
+                      </div>
+                      <div className="recent-path" title={item.path}>
+                        {item.path}
+                      </div>
+                      {missing ? (
+                        <div className="inline-warning">
+                          <AlertTriangle size={13} />
+                          文件已移动或删除，重新定位后才能安装
+                        </div>
+                      ) : null}
+                      <div className="recent-actions">
+                        {missing ? (
+                          <Button
+                            size="sm"
+                            variant="subtle"
+                            onClick={() => void relocateArtifact(item)}
+                            disabled={busy}
+                          >
+                            重新定位
+                          </Button>
+                        ) : (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="subtle"
+                              onClick={() => requestArtifactInstall(item)}
+                              disabled={busy || !selectedDevice}
+                              title={!selectedDevice ? '请先选择安装设备' : '把该产物安装到所选设备'}
+                            >
+                              仅安装
+                            </Button>
+                            <Button size="sm" variant="ghost" onClick={() => void revealArtifact(item)}>
+                              显示
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void reloadArtifactSource(item)}
+                          disabled={!item.sourcePath || busy}
+                          title={item.sourcePath ?? '没有记录源文件'}
+                        >
+                          载入源文件
+                        </Button>
+                        <button
+                          className="icon-btn"
+                          aria-label="移除记录"
+                          title="仅移除记录，不删除磁盘文件"
+                          onClick={() => removeRecentArtifact(item.path)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
         </aside>
       </div>
 
@@ -1154,17 +1462,85 @@ export function SignPage(): React.JSX.Element {
       </Modal>
 
       <ConfirmDialog
-        open={retryTargetOpen}
+        open={retryTargetOpen && Boolean(installCandidate)}
         title="安装到其他设备？"
         description={
-          signArtifact && selectedDevice
-            ? `该产物原本用于 ${shortUdid(signArtifact.udid ?? '未知设备')}。现在将安装到 ${selectedDevice.name}（${shortUdid(selectedDevice.udid)}），请确认设备已解锁并已信任本机。`
+          installCandidate && selectedDevice
+            ? `该产物原本用于 ${shortUdid(installCandidate.udid ?? '未知设备')}。现在将安装到 ${selectedDevice.name}（${shortUdid(selectedDevice.udid)}），请确认设备已解锁并已信任本机。`
             : '目标设备与签名时不同，请确认后再继续安装。'
         }
         confirmLabel="仍要安装"
-        onConfirm={() => void retryArtifactInstall(true)}
-        onClose={() => setRetryTargetOpen(false)}
+        onConfirm={() => {
+          if (installCandidate) void performArtifactInstall(installCandidate)
+        }}
+        onClose={() => {
+          setRetryTargetOpen(false)
+          setInstallCandidate(null)
+        }}
       />
+
+      <PromptDialog
+        open={savePresetOpen}
+        title="保存签名预设"
+        label="预设名称"
+        initialValue={selectedIpa ? `${selectedIpa.name} 配置` : ''}
+        placeholder="例如：日常测试签名"
+        confirmLabel="保存预设"
+        onConfirm={savePreset}
+        onClose={() => setSavePresetOpen(false)}
+      />
+
+      <Modal
+        open={Boolean(pendingPreset)}
+        title={pendingPreset ? `套用预设「${pendingPreset.name}」` : '套用预设'}
+        description="只应用证书与包选项；输出路径、安装目标和 dylib 列表保持不变。"
+        onClose={() => setPendingPreset(null)}
+        width={560}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPendingPreset(null)}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={applyPendingPreset}>
+              套用
+            </Button>
+          </>
+        }
+      >
+        {pendingPresetDiff?.appMismatch ? (
+          <div className="inline-warning">
+            <AlertTriangle size={14} />
+            <span>
+              该预设保存自 {pendingPresetDiff.presetAppBundleId}，当前 IPA 是{' '}
+              {pendingPresetDiff.currentAppBundleId ?? '未知应用'}，包名等覆盖项可能不合适。
+            </span>
+          </div>
+        ) : null}
+        {pendingPresetDiff?.missingCert ? (
+          <div className="inline-warning">
+            <AlertTriangle size={14} />
+            <span>预设引用的证书已被删除，套用后需要重新选择证书。</span>
+          </div>
+        ) : null}
+        {pendingPresetDiff && pendingPresetDiff.changes.length > 0 ? (
+          <div className="preset-diff">
+            <div className="preset-diff-head">
+              <span>项目</span>
+              <span>当前</span>
+              <span>预设</span>
+            </div>
+            {pendingPresetDiff.changes.map((change) => (
+              <div className="preset-diff-row" key={change.label}>
+                <span>{change.label}</span>
+                <span title={change.current}>{change.current}</span>
+                <span title={change.preset}>{change.preset}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="modal-text">当前配置与预设一致，套用不会产生变化。</p>
+        )}
+      </Modal>
     </div>
   )
 }

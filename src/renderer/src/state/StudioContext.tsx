@@ -64,6 +64,9 @@ export interface SignArtifact {
   size?: number
   jobId: string
   appName?: string
+  bundleId?: string
+  /** The unsigned IPA this output came from, used to reload the source later. */
+  sourcePath?: string
   /** Device the sign job tried to install to, when install-after-sign was on. */
   udid?: string
   createdAt: number
@@ -111,7 +114,11 @@ interface StudioContextValue {
   dismissStashedDraft: () => void
   jobSourceName: string | null
   signArtifact: SignArtifact | null
+  /** Signed outputs of this session, newest first. Records never delete files. */
+  recentArtifacts: SignArtifact[]
   clearSignArtifact: () => void
+  removeRecentArtifact: (path: string) => void
+  updateArtifactPath: (oldPath: string, nextPath: string, size?: number) => void
   refreshCerts: () => Promise<void>
   refreshPairing: () => Promise<void>
   refreshDevices: (silent?: boolean, full?: boolean) => Promise<void>
@@ -163,6 +170,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const [stashedDraft, setStashedDraft] = useState<StashedDraft | null>(null)
   const [jobSourceName, setJobSourceName] = useState<string | null>(null)
   const [signArtifact, setSignArtifact] = useState<SignArtifact | null>(null)
+  const [recentArtifacts, setRecentArtifacts] = useState<SignArtifact[]>([])
   const [loading, setLoading] = useState<StudioContextValue['loading']>({
     boot: true,
     certs: false,
@@ -502,6 +510,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     setSignArtifact(null)
   }, [])
 
+  const removeRecentArtifact = useCallback((path: string): void => {
+    setRecentArtifacts((prev) => prev.filter((item) => item.path !== path))
+    setSignArtifact((prev) => (prev?.path === path ? null : prev))
+  }, [])
+
+  const updateArtifactPath = useCallback(
+    (oldPath: string, nextPath: string, size?: number): void => {
+      const patch = (item: SignArtifact): SignArtifact =>
+        item.path === oldPath ? { ...item, path: nextPath, size: size ?? item.size } : item
+      setRecentArtifacts((prev) => prev.map(patch))
+      setSignArtifact((prev) => (prev ? patch(prev) : prev))
+    },
+    []
+  )
+
   useEffect(() => {
     const unsubscribe = window.studio.jobs.onEvent((event) => {
       const seq = event.seq ?? 0
@@ -548,14 +571,21 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
       setActiveJob(state)
       if (state.kind === 'sign' && state.result?.outputPath) {
         // Keep the artifact after a canceled install or a later standalone install.
-        setSignArtifact({
+        const artifact: SignArtifact = {
           path: state.result.outputPath,
           size: state.result.outputSize,
           jobId: state.jobId,
           appName: selectedIpaRef.current?.name,
+          bundleId: selectedIpaRef.current?.bundleId,
+          sourcePath: selectedIpaRef.current?.path,
           udid: state.result.udid,
           createdAt: state.finishedAt ?? Date.now()
-        })
+        }
+        setSignArtifact(artifact)
+        setRecentArtifacts((prev) => [
+          artifact,
+          ...prev.filter((item) => item.path !== artifact.path)
+        ].slice(0, 6))
       }
       if (isJobBusy(state.status)) return
       const key = `${state.jobId}:${state.status}`
@@ -764,7 +794,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     dismissStashedDraft,
     jobSourceName,
     signArtifact,
+    recentArtifacts,
     clearSignArtifact,
+    removeRecentArtifact,
+    updateArtifactPath,
     refreshCerts,
     refreshPairing,
     refreshDevices,
