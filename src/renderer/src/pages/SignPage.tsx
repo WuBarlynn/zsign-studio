@@ -280,6 +280,26 @@ export function SignPage(): React.JSX.Element {
       }))
   const blockingIssue = preflightIssues.find((item) => item.severity === 'block')
   const signBlocked = Boolean(preflight && !preflight.canSign)
+  const installBlocked = Boolean(
+    preflight && installAfter && !preflight.canAttemptInstall
+  )
+  const startDisabled = busy || signBlocked || installBlocked
+  const issueFields: Record<string, string> = {
+    ipa: 'sign-ipa',
+    certId: 'sign-cert',
+    password: 'sign-password',
+    bundleId: 'sign-bundle-id',
+    outputPath: 'sign-output',
+    device: 'sign-device'
+  }
+  const focusIssueField = (item: PreflightIssue): void => {
+    const id = item.field ? issueFields[item.field] : undefined
+    if (!id) return
+    const element = document.getElementById(id)
+    if (!element) return
+    element.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    element.focus({ preventScroll: true })
+  }
 
   const pickIpa = async (): Promise<void> => {
     const path = await window.studio.ipa.pick()
@@ -518,7 +538,7 @@ export function SignPage(): React.JSX.Element {
               variant="primary"
               icon={installAfter ? <Rocket size={15} /> : <Wand2 size={15} />}
               loading={busy}
-              disabled={busy || signBlocked}
+              disabled={startDisabled}
               onClick={() => void handleStart()}
             >
               {installAfter ? '签名并安装' : '开始签名'}
@@ -526,6 +546,24 @@ export function SignPage(): React.JSX.Element {
           </>
         }
       />
+
+      <section className="compact-actionbar">
+        <div className="compact-actionbar-copy">
+          <strong>{installAfter ? selectedDevice?.name ?? '未选择安装设备' : '仅签名'}</strong>
+          <span title={blockingIssue?.message ?? displayIssues[0]?.message}>
+            {blockingIssue?.message ?? displayIssues[0]?.message ?? '配置检查通过'}
+          </span>
+        </div>
+        <Button
+          variant="primary"
+          icon={installAfter ? <Rocket size={15} /> : <Wand2 size={15} />}
+          loading={busy}
+          disabled={startDisabled}
+          onClick={() => void handleStart()}
+        >
+          {installAfter ? '签名并安装' : '开始签名'}
+        </Button>
+      </section>
 
       <div className="sign-layout">
         <div className="sign-main">
@@ -586,7 +624,7 @@ export function SignPage(): React.JSX.Element {
             </JobProgress>
           ) : null}
 
-          <section className="card app-card">
+          <section className="card app-card" id="sign-ipa" tabIndex={-1}>
             <div className="app-card-main">
               <AppIcon src={selectedIpa.iconDataUrl} name={selectedIpa.name} size={66} />
               <div className="app-card-copy">
@@ -667,7 +705,7 @@ export function SignPage(): React.JSX.Element {
               ) : (
                 <div className="form-grid">
                   <Field label="签名证书" required hint="可在「证书」页面管理多个签名身份">
-                    <select className="input select" value={selectedCert?.id ?? ''} onChange={(event) => setCertId(event.target.value)}>
+                    <select id="sign-cert" className="input select" value={selectedCert?.id ?? ''} onChange={(event) => setCertId(event.target.value)}>
                       {selectedCert ? null : (
                         <option value="" disabled>
                           请选择签名证书
@@ -701,6 +739,7 @@ export function SignPage(): React.JSX.Element {
                       required={selectedCert.requiresPassword && !certPasswordAvailable}
                     >
                       <input
+                        id="sign-password"
                         className="input"
                         type="password"
                         value={password}
@@ -753,6 +792,7 @@ export function SignPage(): React.JSX.Element {
             <div className="form-grid form-grid-2">
               <Field label="Bundle Identifier" hint="留空保留原 Bundle ID">
                 <input
+                  id="sign-bundle-id"
                   className="input"
                   value={bundleId}
                   placeholder={selectedIpa.bundleId}
@@ -781,7 +821,7 @@ export function SignPage(): React.JSX.Element {
               </Field>
               <Field label="输出文件" required hint="建议使用新的文件名，避免覆盖原始 IPA">
                 <div className="input-row">
-                  <input className="input" value={outputPath} onChange={(event) => setOutputPath(event.target.value)} />
+                  <input id="sign-output" className="input" value={outputPath} onChange={(event) => setOutputPath(event.target.value)} />
                   <Button variant="subtle" onClick={() => void chooseOutput()} disabled={busy}>
                     选择
                   </Button>
@@ -872,7 +912,7 @@ export function SignPage(): React.JSX.Element {
               description={devices.length > 0 ? `${devices.length} 台设备可用` : '未检测到设备'}
             />
 
-            <div className="device-choice-list">
+            <div className="device-choice-list" id="sign-device" tabIndex={-1}>
               {devices.length === 0 ? (
                 <EmptyState
                   compact
@@ -969,15 +1009,31 @@ export function SignPage(): React.JSX.Element {
 
             {displayIssues.length > 0 ? (
               <div className="warning-list">
-                {displayIssues.map((item) => (
-                  <div
-                    key={`${item.code}-${item.message}`}
-                    className={item.severity === 'block' ? 'warning-item warning-danger' : 'warning-item'}
-                  >
-                    <AlertTriangle size={14} />
-                    <span>{item.message}</span>
-                  </div>
-                ))}
+                {displayIssues.map((item) => {
+                  const actionable = Boolean(item.field && issueFields[item.field])
+                  const tone = item.severity === 'block' ? ' warning-danger' : ''
+                  const content = (
+                    <>
+                      <AlertTriangle size={14} />
+                      <span>{item.message}</span>
+                    </>
+                  )
+                  return actionable ? (
+                    <button
+                      key={`${item.code}-${item.message}`}
+                      type="button"
+                      className={`warning-item warning-item-action${tone}`}
+                      onClick={() => focusIssueField(item)}
+                      title="定位到相关设置"
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div key={`${item.code}-${item.message}`} className={`warning-item${tone}`}>
+                      {content}
+                    </div>
+                  )
+                })}
               </div>
             ) : (
               <div className="all-good">
