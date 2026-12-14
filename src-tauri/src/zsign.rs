@@ -334,6 +334,9 @@ pub fn sign_ipa(
     }
     let expected = expected_bundle_info(options, &input_path);
 
+    // Re-run the same checks the UI previewed; never trust a stale preflight result.
+    crate::preflight::validate_signing(app, options)?;
+
     // Never let zsign write the final file directly: verify, then commit atomically.
     let temp_output = output_parent.join(format!(
         ".zsign-{}-{}.tmp.ipa",

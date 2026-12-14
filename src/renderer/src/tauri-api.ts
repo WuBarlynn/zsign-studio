@@ -10,6 +10,7 @@ import type {
   JobLogLine,
   JobState,
   PairingRecordFile,
+  PreflightResult,
   StudioSettings,
   WindowState
 } from '@shared/types'
@@ -94,7 +95,8 @@ const api: StudioApi = {
     pickDylibs: () => invoke<string[]>('sign_pick_dylibs'),
     pickOutput: (defaultPath) =>
       invoke<string | null>('sign_pick_output', { defaultPath: defaultPath ?? null }),
-    checkOutput: (path) => invoke<boolean>('sign_output_exists', { path })
+    checkOutput: (path) => invoke<boolean>('sign_output_exists', { path }),
+    preflight: (request) => invoke<PreflightResult>('sign_preflight', { request })
   },
   jobs: {
     get: (id) => invoke<JobState | null>('jobs_get', { id }),

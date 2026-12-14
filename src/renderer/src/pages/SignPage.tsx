@@ -34,6 +34,7 @@ import {
 import { resolveVersionAndBuild } from '../lib/sign-version'
 import { isJobBusy } from '../lib/job-status'
 import type { SignMode } from '../lib/sign-draft'
+import type { PreflightIssue, PreflightResult } from '@shared/types'
 
 export function SignPage(): React.JSX.Element {
   const {
@@ -71,6 +72,8 @@ export function SignPage(): React.JSX.Element {
   const [lastInstallRequested, setLastInstallRequested] = useState(false)
   const [outputConflictOpen, setOutputConflictOpen] = useState(false)
   const syncedOutputJob = useRef<string | null>(null)
+  const [preflight, setPreflight] = useState<PreflightResult | null>(null)
+  const preflightRequestId = useRef(0)
 
   const {
     mode,
@@ -170,6 +173,55 @@ export function SignPage(): React.JSX.Element {
     setOutputPath(signJob.result.outputPath, { suggested: true })
   }, [setOutputPath, signJob])
 
+  useEffect(() => {
+    if (!selectedIpa) {
+      preflightRequestId.current += 1
+      setPreflight(null)
+      return
+    }
+    const requestId = preflightRequestId.current + 1
+    preflightRequestId.current = requestId
+    // Typing must not start a backend check per keystroke; late results are dropped below.
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await window.studio.sign.preflight({
+            ipaPath: selectedIpa.path,
+            outputPath,
+            certId: mode === 'cert' ? selectedCert?.id : undefined,
+            adhoc: mode === 'adhoc',
+            bundleId: bundleId.trim() || undefined,
+            bundleName: bundleName.trim() || undefined,
+            bundleVersion: bundleVersion.trim() || undefined,
+            installAfterSign: installAfter,
+            installDeviceUdid: installAfter ? selectedDevice?.udid : undefined,
+            installDeviceVersion: installAfter ? selectedDevice?.productVersion : undefined,
+            passwordProvided: password.length > 0,
+            expectedInputSize: selectedIpa.size,
+            expectedInputModifiedMs: selectedIpa.modifiedAt
+          })
+          if (preflightRequestId.current === requestId) setPreflight(result)
+        } catch {
+          if (preflightRequestId.current === requestId) setPreflight(null)
+        }
+      })()
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [
+    bundleId,
+    bundleName,
+    bundleVersion,
+    certId,
+    deviceUdid,
+    installAfter,
+    mode,
+    outputPath,
+    password,
+    selectedCert?.id,
+    selectedDevice?.productVersion,
+    selectedIpa
+  ])
+
   const warnings: Array<{ tone: 'warn' | 'danger'; text: string }> = []
   if (mode === 'cert') {
     if (!selectedCert) {
@@ -208,6 +260,26 @@ export function SignPage(): React.JSX.Element {
   if (installAfter && !selectedDevice) {
     warnings.push({ tone: 'warn', text: '已开启签名后安装，但没有选择已连接的设备。' })
   }
+
+  const preflightIssues: PreflightIssue[] = preflight ? [...preflight.issues] : []
+  if (preflight && selectedCert?.passwordStorage === 'legacy') {
+    preflightIssues.push({
+      code: 'LEGACY_PASSWORD',
+      scope: 'sign',
+      severity: 'warning',
+      message: '检测到旧版可逆保存的密码，建议重新输入；签名时会尝试迁移到系统安全存储。'
+    })
+  }
+  const displayIssues: PreflightIssue[] = preflight
+    ? preflightIssues
+    : warnings.map((warning) => ({
+        code: warning.text,
+        scope: 'sign' as const,
+        severity: warning.tone === 'danger' ? ('block' as const) : ('warning' as const),
+        message: warning.text
+      }))
+  const blockingIssue = preflightIssues.find((item) => item.severity === 'block')
+  const signBlocked = Boolean(preflight && !preflight.canSign)
 
   const pickIpa = async (): Promise<void> => {
     const path = await window.studio.ipa.pick()
@@ -446,6 +518,7 @@ export function SignPage(): React.JSX.Element {
               variant="primary"
               icon={installAfter ? <Rocket size={15} /> : <Wand2 size={15} />}
               loading={busy}
+              disabled={busy || signBlocked}
               onClick={() => void handleStart()}
             >
               {installAfter ? '签名并安装' : '开始签名'}
@@ -894,12 +967,15 @@ export function SignPage(): React.JSX.Element {
               </div>
             </div>
 
-            {warnings.length > 0 ? (
+            {displayIssues.length > 0 ? (
               <div className="warning-list">
-                {warnings.map((warning) => (
-                  <div key={warning.text} className={warning.tone === 'danger' ? 'warning-item warning-danger' : 'warning-item'}>
+                {displayIssues.map((item) => (
+                  <div
+                    key={`${item.code}-${item.message}`}
+                    className={item.severity === 'block' ? 'warning-item warning-danger' : 'warning-item'}
+                  >
                     <AlertTriangle size={14} />
-                    <span>{warning.text}</span>
+                    <span>{item.message}</span>
                   </div>
                 ))}
               </div>

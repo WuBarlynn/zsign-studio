@@ -13,6 +13,8 @@ import type {
   PairingImportPreview,
   PairingRecordFile,
   PairingRecordKind,
+  PreflightRequest,
+  PreflightResult,
   SignOptions,
   StudioSettings,
   WindowState
@@ -89,6 +91,7 @@ export interface StudioApi {
     pickDylibs(): Promise<string[]>
     pickOutput(defaultPath: string): Promise<string | null>
     checkOutput(path: string): Promise<boolean>
+    preflight(request: PreflightRequest): Promise<PreflightResult>
   }
   jobs: {
     get(id: string): Promise<JobState | null>

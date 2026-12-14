@@ -11,6 +11,7 @@ const info: IpaInfo = {
   path: '/tmp/B.ipa',
   fileName: 'B.ipa',
   size: 1024,
+  modifiedAt: 0,
   bundleId: 'com.example.b',
   name: 'B',
   version: '1.0',

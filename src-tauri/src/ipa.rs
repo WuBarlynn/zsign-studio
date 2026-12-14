@@ -18,6 +18,7 @@ pub struct IpaInfo {
     pub path: String,
     pub file_name: String,
     pub size: u64,
+    pub modified_at: u64,
     pub bundle_id: String,
     pub name: String,
     pub version: String,
@@ -44,6 +45,8 @@ pub struct AppBundleInfo {
     pub bundle_id: String,
     pub version: String,
     pub build: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_os: Option<String>,
 }
 
 static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
@@ -500,6 +503,7 @@ pub fn inspect_ipa(ipa_path: &str) -> Result<IpaInfo, String> {
             .map(|value| value.to_string_lossy().to_string())
             .unwrap_or_else(|| file_stem.clone()),
         size,
+        modified_at: mtime as u64,
         bundle_id: as_string(info.get("CFBundleIdentifier")).unwrap_or_else(|| "未知".to_string()),
         name: display_name,
         version: as_string(info.get("CFBundleShortVersionString"))
@@ -591,6 +595,7 @@ pub fn read_app_bundle_info(ipa_path: &Path) -> Result<AppBundleInfo, String> {
             .or_else(|| as_string(info.get("CFBundleVersion")))
             .unwrap_or_default(),
         build: as_string(info.get("CFBundleVersion")).unwrap_or_default(),
+        min_os: as_string(info.get("MinimumOSVersion")),
     })
 }
 

@@ -16,6 +16,7 @@ export interface IpaInfo {
   path: string
   fileName: string
   size: number
+  modifiedAt: number
   bundleId: string
   name: string
   version: string
@@ -60,6 +61,44 @@ export interface CertAsset {
 
 export type PairingRecordKind = 'classic' | 'remote'
 export type PasswordStorage = 'keyring' | 'legacy' | 'none'
+
+export interface PreflightRequest {
+  ipaPath: string
+  outputPath: string
+  certId?: string
+  adhoc: boolean
+  bundleId?: string
+  bundleName?: string
+  bundleVersion?: string
+  installAfterSign: boolean
+  installDeviceUdid?: string
+  installDeviceVersion?: string
+  passwordProvided: boolean
+  expectedInputSize?: number
+  expectedInputModifiedMs?: number
+}
+
+export interface PreflightIssue {
+  code: string
+  scope: 'sign' | 'install'
+  severity: 'block' | 'warning' | 'unknown'
+  field?: string
+  message: string
+  action?: 'chooseCert' | 'chooseDevice' | 'changeOutput' | 'signOnly' | 'retry'
+}
+
+export interface PreflightResult {
+  effective: {
+    bundleId: string
+    displayName: string
+    version: string
+    build: string
+    outputPath: string
+  }
+  issues: PreflightIssue[]
+  canSign: boolean
+  canAttemptInstall: boolean
+}
 
 export interface PairingRecordFile {
   udid: string

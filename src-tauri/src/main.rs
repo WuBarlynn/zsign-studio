@@ -8,6 +8,7 @@ mod jobs;
 mod operations;
 mod pairing;
 mod paths;
+mod preflight;
 mod profile;
 mod settings;
 mod zsign;
@@ -698,6 +699,11 @@ fn sign_start(app: AppHandle, options: SignOptions) -> Result<JobState, String> 
 }
 
 #[tauri::command]
+fn sign_preflight(app: AppHandle, request: preflight::PreflightRequest) -> preflight::PreflightResult {
+    preflight::run(&app, request)
+}
+
+#[tauri::command]
 fn sign_output_exists(path: String) -> bool {
     Path::new(&path).is_file()
 }
@@ -887,6 +893,7 @@ fn main() {
             devices_enable_wifi,
             devices_install,
             sign_start,
+            sign_preflight,
             sign_output_exists,
             jobs_cancel,
             jobs_get,
