@@ -447,7 +447,20 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
           } else if (state.kind === 'install') {
             pushToast('success', '安装成功', state.result?.transport)
           } else if (state.kind === 'pair') {
-            pushToast('success', '配对成功', '配对文件已保存到配对库')
+            const backup = state.result?.backup
+            if (backup && !backup.ok) {
+              pushToast(
+                'warning',
+                '配对成功，备份未完成',
+                backup.error ?? '可在配对页重新备份'
+              )
+            } else {
+              pushToast(
+                'success',
+                '配对成功',
+                backup?.fileName ?? '配对文件已保存到配对库'
+              )
+            }
           } else if (state.kind === 'wifi') {
             pushToast('success', '无线连接已开启', '断开数据线后可通过 Wi-Fi 安装')
           }

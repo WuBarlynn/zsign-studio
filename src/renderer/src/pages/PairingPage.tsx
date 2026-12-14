@@ -16,40 +16,80 @@ import { CopyButton } from '../components/CopyButton'
 import { DropZone } from '../components/DropZone'
 import { ConfirmDialog } from '../components/Modal'
 import { formatBytes, formatDateTime, shortUdid } from '../lib/format'
-import type { PairingRecordFile } from '@shared/types'
+import type { PairingImportPreview, PairingRecordFile } from '@shared/types'
 
 export function PairingPage(): React.JSX.Element {
   const { pairing, devices, loading, refreshPairing, refreshDevices, pushToast } = useStudio()
   const [removeTarget, setRemoveTarget] = useState<PairingRecordFile | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [importConflict, setImportConflict] = useState<{
+    path: string
+    hint?: string
+    preview: PairingImportPreview
+  } | null>(null)
+  const [importing, setImporting] = useState(false)
+
+  const deviceHint = (): string | undefined => {
+    const usbDevices = devices.filter((device) => device.connection === 'USB')
+    if (devices.length === 1) return devices[0].udid
+    if (usbDevices.length === 1) return usbDevices[0].udid
+    return undefined
+  }
+
+  const runImport = async (
+    path: string,
+    hint: string | undefined,
+    overwrite: boolean
+  ): Promise<void> => {
+    const record = await window.studio.pairing.importFile(path, hint, overwrite)
+    await refreshPairing()
+    await refreshDevices()
+    if (record.kind === 'remote' && record.udid === record.remoteId) {
+      pushToast(
+        'warning',
+        'iOS 26 配对文件已导入，但未关联设备',
+        '请连接单台设备后重新导入，或将文件重命名为 remote_<设备UDID>.plist'
+      )
+    } else {
+      pushToast(
+        'success',
+        record.kind === 'remote' ? 'iOS 26 配对文件已导入' : '配对文件已导入',
+        shortUdid(record.udid)
+      )
+    }
+  }
 
   const importFile = async (path: string): Promise<void> => {
     try {
-      const usbDevices = devices.filter((device) => device.connection === 'USB')
-      const hint =
-        devices.length === 1
-          ? devices[0].udid
-          : usbDevices.length === 1
-            ? usbDevices[0].udid
-            : undefined
-      const record = await window.studio.pairing.importFile(path, hint)
-      await refreshPairing()
-      await refreshDevices()
-      if (record.kind === 'remote' && record.udid === record.remoteId) {
-        pushToast(
-          'warning',
-          'iOS 26 配对文件已导入，但未关联设备',
-          '请连接单台设备后重新导入，或将文件重命名为 remote_<设备UDID>.plist'
-        )
-      } else {
-        pushToast(
-          'success',
-          record.kind === 'remote' ? 'iOS 26 配对文件已导入' : '配对文件已导入',
-          shortUdid(record.udid)
-        )
+      const hint = deviceHint()
+      const preview = await window.studio.pairing.previewImport(path, hint)
+      if (preview.existing && preview.identical) {
+        pushToast('info', '配对记录已存在', '内容相同，已跳过导入')
+        return
+      }
+      if (preview.existing) {
+        setImportConflict({ path, hint, preview })
+        return
+      }
+      await runImport(path, hint, false)
+      if (preview.suggestedBinding) {
+        pushToast('info', '已按当前唯一设备关联', shortUdid(preview.key))
       }
     } catch (err) {
       pushToast('error', '导入配对文件失败', err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const confirmImportConflict = async (): Promise<void> => {
+    if (!importConflict) return
+    setImporting(true)
+    try {
+      await runImport(importConflict.path, importConflict.hint, true)
+      setImportConflict(null)
+    } catch (err) {
+      pushToast('error', '导入配对文件失败', err instanceof Error ? err.message : String(err))
+    } finally {
+      setImporting(false)
     }
   }
 
@@ -69,7 +109,7 @@ export function PairingPage(): React.JSX.Element {
 
   const backupRecord = async (record: PairingRecordFile): Promise<void> => {
     try {
-      await window.studio.pairing.backup(record.udid)
+      await window.studio.pairing.backup(record.udid, record.kind)
       await refreshPairing()
       pushToast('success', '已保存到配对库', shortUdid(record.udid))
     } catch (err) {
@@ -264,6 +304,21 @@ export function PairingPage(): React.JSX.Element {
           </DropZone>
         </aside>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(importConflict)}
+        title="配对记录已存在"
+        description={
+          importConflict
+            ? `配对库中已有 ${importConflict.preview.fileName}，且内容不同。覆盖后将替换现有记录。`
+            : undefined
+        }
+        confirmLabel="覆盖并导入"
+        danger
+        loading={importing}
+        onConfirm={() => void confirmImportConflict()}
+        onClose={() => setImportConflict(null)}
+      />
 
       <ConfirmDialog
         open={Boolean(removeTarget)}

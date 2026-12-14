@@ -63,12 +63,19 @@ const api: StudioApi = {
   pairing: {
     list: () => invoke<PairingRecordFile[]>('pairing_list'),
     pickFile: () => invoke<string | null>('pairing_pick_file'),
-    importFile: (path, udid) =>
-      invoke<PairingRecordFile>('pairing_import_file', { path, udid: udid ?? null }),
+    previewImport: (path, udid) =>
+      invoke('pairing_preview_import', { path, udid: udid ?? null }),
+    importFile: (path, udid, overwrite) =>
+      invoke<PairingRecordFile>('pairing_import_file', {
+        path,
+        udid: udid ?? null,
+        overwrite: overwrite ?? false
+      }),
     exportRecord: (udid, kind) =>
       invoke<string | null>('pairing_export_record', { udid, kind: kind ?? null }),
     remove: (udid, kind) => invoke<void>('pairing_remove', { udid, kind: kind ?? null }),
-    backup: (udid) => invoke<PairingRecordFile>('pairing_backup', { udid }),
+    backup: (udid, kind) =>
+      invoke<PairingRecordFile>('pairing_backup', { udid, kind: kind ?? null }),
     openFolder: () => invoke<void>('pairing_open_folder'),
     reveal: (path) => invoke<void>('pairing_reveal', { path })
   },

@@ -16,6 +16,16 @@ pub struct InstalledInfo {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobResult {
@@ -27,6 +37,8 @@ pub struct JobResult {
     pub duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed: Option<InstalledInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub udid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

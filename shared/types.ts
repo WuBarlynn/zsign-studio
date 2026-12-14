@@ -74,6 +74,15 @@ export interface PairingRecordFile {
   hostId?: string
 }
 
+export interface PairingImportPreview {
+  kind: PairingRecordKind
+  key: string
+  fileName: string
+  existing: boolean
+  identical: boolean
+  suggestedBinding: boolean
+}
+
 export interface SignOptions {
   ipaPath: string
   outputPath: string
@@ -118,6 +127,11 @@ export interface JobResult {
   installed?: {
     ok: boolean
     transport: string
+    error?: string
+  }
+  backup?: {
+    ok: boolean
+    fileName?: string
     error?: string
   }
   udid?: string

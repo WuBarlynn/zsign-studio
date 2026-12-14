@@ -529,13 +529,27 @@ async fn pairing_pick_file(app: AppHandle) -> Option<String> {
 }
 
 #[tauri::command]
+async fn pairing_preview_import(
+    app: AppHandle,
+    path: String,
+    udid: Option<String>,
+) -> Result<pairing::PairingImportPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        pairing::preview_pairing_import(&app, &path, udid.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
 async fn pairing_import_file(
     app: AppHandle,
     path: String,
     udid: Option<String>,
+    overwrite: Option<bool>,
 ) -> Result<pairing::PairingRecordFile, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        pairing::import_pairing_file(&app, &path, udid.as_deref())
+        pairing::import_pairing_file(&app, &path, udid.as_deref(), overwrite.unwrap_or(false))
     })
     .await
     .map_err(|err| err.to_string())?
@@ -547,20 +561,25 @@ async fn pairing_export_record(
     udid: String,
     kind: Option<String>,
 ) -> Result<Option<String>, String> {
+    let default_name = if kind.as_deref() == Some("remote") {
+        format!("remote_{udid}.plist")
+    } else {
+        format!("{udid}.plist")
+    };
     let downloaded = app
         .path()
         .download_dir()
         .ok()
-        .map(|dir| dir.join(format!("{udid}.plist")));
+        .map(|dir| dir.join(&default_name));
     let dialog_app = app.clone();
-    let dialog_udid = udid.clone();
+    let dialog_name = default_name.clone();
     let target = tauri::async_runtime::spawn_blocking(move || {
         let mut builder = dialog_app
             .dialog()
             .file()
             .set_title("导出配对文件")
             .add_filter("配对记录", &["plist"])
-            .set_file_name(format!("{dialog_udid}.plist"));
+            .set_file_name(dialog_name);
         if let Some(path) = downloaded.as_ref() {
             if let Some(parent) = path.parent() {
                 builder = builder.set_directory(parent);
@@ -593,10 +612,13 @@ fn pairing_remove(
 async fn pairing_backup(
     app: AppHandle,
     udid: String,
+    kind: Option<String>,
 ) -> Result<pairing::PairingRecordFile, String> {
-    tauri::async_runtime::spawn_blocking(move || pairing::backup_pair_record(&app, &udid, None))
-        .await
-        .map_err(|err| err.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        pairing::backup_pair_record(&app, &udid, kind.as_deref(), None)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -840,6 +862,7 @@ fn main() {
             certs_reveal,
             pairing_list,
             pairing_pick_file,
+            pairing_preview_import,
             pairing_import_file,
             pairing_export_record,
             pairing_remove,

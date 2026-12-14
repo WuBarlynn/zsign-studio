@@ -1,7 +1,7 @@
 use tauri::{AppHandle, Manager};
 
 use crate::backend::{enable_wifi_connections, install_package, pair_device};
-use crate::jobs::{InstalledInfo, JobManager, JobResult, JobState};
+use crate::jobs::{BackupInfo, InstalledInfo, JobManager, JobResult, JobState};
 use crate::pairing::backup_pair_record;
 use crate::zsign::{sign_ipa, SignOptions};
 
@@ -27,6 +27,7 @@ pub fn start_sign_operation(
                     output_size: Some(sign_result.output_size),
                     duration_ms: Some(sign_result.duration_ms),
                     installed: None,
+                    backup: None,
                     udid: None,
                     transport: None,
                 };
@@ -137,6 +138,7 @@ pub fn start_install_operation(
                             transport: transport.clone(),
                             error: None,
                         }),
+                        backup: None,
                         udid: Some(udid),
                         transport: Some(transport),
                     }),
@@ -180,17 +182,31 @@ pub fn start_pair_operation(
         match result {
             Ok(()) => {
                 job_handle.log("配对就绪，正在保存配对文件…", "system");
-                match backup_pair_record(&app_handle, &udid, Some(&job_handle)) {
-                    Ok(record) => {
-                        job_handle.log(&format!("配对文件已保存：{}", record.file_name), "system");
-                    }
-                    Err(error) => {
-                        job_handle.log(
-                            &format!("配对就绪，但保存配对文件失败：{error}"),
-                            "stderr",
-                        );
-                    }
-                }
+                let backup =
+                    match backup_pair_record(&app_handle, &udid, None, Some(&job_handle)) {
+                        Ok(record) => {
+                            job_handle.log(
+                                &format!("配对文件已保存：{}", record.file_name),
+                                "system",
+                            );
+                            Some(BackupInfo {
+                                ok: true,
+                                file_name: Some(record.file_name),
+                                error: None,
+                            })
+                        }
+                        Err(error) => {
+                            job_handle.log(
+                                &format!("配对就绪，但保存配对文件失败：{error}"),
+                                "stderr",
+                            );
+                            Some(BackupInfo {
+                                ok: false,
+                                file_name: None,
+                                error: Some(error),
+                            })
+                        }
+                    };
                 job_handle.finish(
                     if job_handle.is_canceled() {
                         "canceled"
@@ -203,6 +219,7 @@ pub fn start_pair_operation(
                         output_size: None,
                         duration_ms: None,
                         installed: None,
+                        backup,
                         udid: Some(udid),
                         transport: None,
                     }),
@@ -260,6 +277,7 @@ pub fn start_wifi_operation(
                         output_size: None,
                         duration_ms: None,
                         installed: None,
+                        backup: None,
                         udid: Some(udid),
                         transport: None,
                     }),
