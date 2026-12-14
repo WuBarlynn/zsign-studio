@@ -97,6 +97,7 @@ export interface SignOptions {
   installDeviceConnection?: DeviceConnection
   installDeviceVersion?: string
   keepTemp: boolean
+  overwriteOutput: boolean
 }
 
 export interface SignResult {

@@ -85,7 +85,8 @@ const api: StudioApi = {
     cancel: (jobId) => invoke<boolean>('jobs_cancel', { jobId }),
     pickDylibs: () => invoke<string[]>('sign_pick_dylibs'),
     pickOutput: (defaultPath) =>
-      invoke<string | null>('sign_pick_output', { defaultPath: defaultPath ?? null })
+      invoke<string | null>('sign_pick_output', { defaultPath: defaultPath ?? null }),
+    checkOutput: (path) => invoke<boolean>('sign_output_exists', { path })
   },
   jobs: {
     get: (id) => invoke<JobState | null>('jobs_get', { id }),

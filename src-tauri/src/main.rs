@@ -676,6 +676,11 @@ fn sign_start(app: AppHandle, options: SignOptions) -> Result<JobState, String> 
 }
 
 #[tauri::command]
+fn sign_output_exists(path: String) -> bool {
+    Path::new(&path).is_file()
+}
+
+#[tauri::command]
 fn jobs_cancel(app: AppHandle, job_id: String) -> bool {
     app.state::<JobManager>().cancel(&job_id)
 }
@@ -846,6 +851,7 @@ fn main() {
             devices_enable_wifi,
             devices_install,
             sign_start,
+            sign_output_exists,
             jobs_cancel,
             jobs_get,
             sign_pick_dylibs,

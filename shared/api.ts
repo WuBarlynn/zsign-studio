@@ -85,6 +85,7 @@ export interface StudioApi {
     cancel(jobId: string): Promise<boolean>
     pickDylibs(): Promise<string[]>
     pickOutput(defaultPath: string): Promise<string | null>
+    checkOutput(path: string): Promise<boolean>
   }
   jobs: {
     get(id: string): Promise<JobState | null>

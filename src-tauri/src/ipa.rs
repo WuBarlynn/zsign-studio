@@ -38,6 +38,14 @@ struct CacheEntry {
     info: IpaInfo,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBundleInfo {
+    pub bundle_id: String,
+    pub version: String,
+    pub build: String,
+}
+
 static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
 
 fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
@@ -534,6 +542,58 @@ pub fn inspect_ipa(ipa_path: &str) -> Result<IpaInfo, String> {
     Ok(result)
 }
 
+/// Reads only the main app metadata, without icon extraction. Used to verify signed output.
+pub fn read_app_bundle_info(ipa_path: &Path) -> Result<AppBundleInfo, String> {
+    let file =
+        File::open(ipa_path).map_err(|_| format!("无法读取 IPA：{}", ipa_path.display()))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|_| "IPA 不是有效的 ZIP 归档".to_string())?;
+
+    let mut info_index: Option<usize> = None;
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index(index) else {
+            continue;
+        };
+        let name = entry.name().to_string();
+        let Some(rest) = name.strip_prefix("Payload/") else {
+            continue;
+        };
+        let Some((folder, file_name)) = rest.split_once('/') else {
+            continue;
+        };
+        if file_name.eq_ignore_ascii_case("Info.plist")
+            && folder.to_ascii_lowercase().ends_with(".app")
+        {
+            info_index = Some(index);
+            break;
+        }
+    }
+
+    let index = info_index.ok_or_else(|| "IPA 中未找到主应用 Info.plist".to_string())?;
+    let mut bytes = Vec::new();
+    {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|_| "无法读取 IPA 中的 Info.plist".to_string())?;
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|_| "无法读取 IPA 中的 Info.plist".to_string())?;
+    }
+    let value = Value::from_reader(Cursor::new(&bytes))
+        .map_err(|_| "无法解析 IPA 中的 Info.plist".to_string())?;
+    let info = value
+        .as_dictionary()
+        .ok_or_else(|| "无法解析 IPA 中的 Info.plist".to_string())?;
+
+    Ok(AppBundleInfo {
+        bundle_id: as_string(info.get("CFBundleIdentifier")).unwrap_or_default(),
+        version: as_string(info.get("CFBundleShortVersionString"))
+            .or_else(|| as_string(info.get("CFBundleVersion")))
+            .unwrap_or_default(),
+        build: as_string(info.get("CFBundleVersion")).unwrap_or_default(),
+    })
+}
+
 fn sanitize_file_name(value: &str) -> String {
     let mut cleaned = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -547,8 +607,7 @@ fn sanitize_file_name(value: &str) -> String {
     collapsed.trim().chars().take(80).collect()
 }
 
-pub fn suggest_output_path(app: &AppHandle, ipa_path: &str, app_name: Option<&str>) -> String {
-    let settings = get_settings(app);
+pub fn suggest_output_path(app: &AppHandle, ipa_path: &str, app_name: Option<&str>) -> String {    let settings = get_settings(app);
     let dir = if settings.output_dir.trim().is_empty() {
         default_output_dir(app)
     } else {

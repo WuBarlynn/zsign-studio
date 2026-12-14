@@ -60,6 +60,8 @@ pub struct SignOptions {
     pub install_device_version: Option<String>,
     #[serde(default)]
     pub keep_temp: bool,
+    #[serde(default)]
+    pub overwrite_output: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -115,6 +117,188 @@ fn log_command(job: &Job, args: &[String]) {
     job.log(&format!("$ {}", parts.join(" ")), "system");
 }
 
+fn file_signature(path: &Path) -> Option<(u64, u128)> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    Some((
+        metadata.len(),
+        metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0),
+    ))
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(left), fs::canonicalize(right)) {
+        if a == b {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (fs::metadata(left), fs::metadata(right)) {
+            if a.dev() == b.dev() && a.ino() == b.ino() {
+                return true;
+            }
+        }
+    }
+    let normalize = |path: &Path| {
+        let text = path.to_string_lossy().to_string();
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            text.to_lowercase()
+        } else {
+            text
+        }
+    };
+    normalize(left) == normalize(right)
+}
+
+fn unique_output_path(target: &Path) -> PathBuf {
+    let dir = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let stem = target
+        .file_stem()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "App".to_string());
+    let mut index = 2;
+    loop {
+        let candidate = dir.join(format!("{stem}-{index}.ipa"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+fn sanitize_temp_stem(path: &Path) -> String {
+    path.file_stem()
+        .map(|value| value.to_string_lossy().chars().take(40).collect::<String>())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "output".to_string())
+}
+
+fn commit_signed_output(
+    temp: &Path,
+    requested: &Path,
+    overwrite: bool,
+    target_before: Option<(u64, u128)>,
+) -> Result<PathBuf, String> {
+    if overwrite {
+        let current = file_signature(requested);
+        match (target_before, current) {
+            (Some(before), Some(now)) if before == now => {
+                #[cfg(windows)]
+                {
+                    let _ = fs::remove_file(requested);
+                }
+                fs::rename(temp, requested)
+                    .map_err(|err| format!("无法替换输出文件：{err}"))?;
+                Ok(requested.to_path_buf())
+            }
+            (Some(_), None) => fs::rename(temp, requested)
+                .map(|_| requested.to_path_buf())
+                .map_err(|err| format!("无法写入输出文件：{err}")),
+            (Some(_), Some(_)) => Err(
+                "目标文件已被其他进程修改，为避免覆盖已停止保存，请重新选择输出路径".to_string(),
+            ),
+            (None, _) => Err("任务开始时输出文件已不存在，请重新选择输出路径".to_string()),
+        }
+    } else {
+        // hard_link is atomic and fails when the name already exists, so a file that
+        // appeared after preflight is never overwritten.
+        for _ in 0..64 {
+            let candidate = if requested.exists() {
+                unique_output_path(requested)
+            } else {
+                requested.to_path_buf()
+            };
+            match fs::hard_link(temp, &candidate) {
+                Ok(()) => {
+                    let _ = fs::remove_file(temp);
+                    return Ok(candidate);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(format!("无法保存输出文件：{err}")),
+            }
+        }
+        Err("无法分配可用的输出文件名，请更换目录后重试".to_string())
+    }
+}
+
+struct ExpectedBundle {
+    bundle_id: Option<String>,
+    version: Option<String>,
+    build: Option<String>,
+}
+
+fn expected_bundle_info(options: &SignOptions, input_path: &Path) -> ExpectedBundle {
+    let input = crate::ipa::read_app_bundle_info(input_path).ok();
+    let override_version = options
+        .bundle_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    ExpectedBundle {
+        bundle_id: options
+            .bundle_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| input.as_ref().map(|info| info.bundle_id.clone())),
+        version: override_version
+            .clone()
+            .or_else(|| input.as_ref().map(|info| info.version.clone())),
+        build: override_version.or_else(|| input.as_ref().map(|info| info.build.clone())),
+    }
+}
+
+fn verify_signed_output(path: &Path, expected: &ExpectedBundle) -> Result<(), String> {
+    let metadata = fs::metadata(path).map_err(|_| "签名未生成输出文件".to_string())?;
+    if metadata.len() == 0 {
+        return Err("签名生成了空文件，签名可能失败".to_string());
+    }
+    let info = crate::ipa::read_app_bundle_info(path)
+        .map_err(|err| format!("签名产物校验失败：{err}"))?;
+    if info.bundle_id.is_empty() {
+        return Err("签名产物缺少 CFBundleIdentifier".to_string());
+    }
+    if let Some(expected_id) = expected.bundle_id.as_deref().filter(|value| !value.is_empty()) {
+        if info.bundle_id != expected_id {
+            return Err(format!(
+                "签名产物的 Bundle ID 为 {}，与预期 {} 不一致",
+                info.bundle_id, expected_id
+            ));
+        }
+    }
+    if let Some(version) = expected.version.as_deref().filter(|value| !value.is_empty()) {
+        if info.version != version {
+            return Err(format!(
+                "签名产物的版本为 {}，与预期 {} 不一致",
+                info.version, version
+            ));
+        }
+    }
+    if let Some(build) = expected.build.as_deref().filter(|value| !value.is_empty()) {
+        if info.build != build {
+            return Err(format!(
+                "签名产物的 Build 为 {}，与预期 {} 不一致",
+                info.build, build
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn sign_ipa(
     app: &AppHandle,
     options: &SignOptions,
@@ -134,12 +318,29 @@ pub fn sign_ipa(
     if !options.output_path.to_ascii_lowercase().ends_with(".ipa") {
         return Err("输出文件必须以 .ipa 结尾".to_string());
     }
-    if absolute_path(&options.output_path) == absolute_path(&options.ipa_path) {
+    let input_path = absolute_path(&options.ipa_path);
+    let requested_output = absolute_path(&options.output_path);
+    if same_file(&input_path, &requested_output) {
         return Err("输出文件不能覆盖原始 IPA，请选择新的文件名".to_string());
     }
-    if let Some(parent) = Path::new(&options.output_path).parent() {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let output_parent = requested_output
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    fs::create_dir_all(&output_parent).map_err(|err| err.to_string())?;
+    let target_before = file_signature(&requested_output);
+    if options.overwrite_output && target_before.is_none() {
+        return Err("任务开始时输出文件不存在，请重新选择输出路径".to_string());
     }
+    let expected = expected_bundle_info(options, &input_path);
+
+    // Never let zsign write the final file directly: verify, then commit atomically.
+    let temp_output = output_parent.join(format!(
+        ".zsign-{}-{}.tmp.ipa",
+        job.id,
+        sanitize_temp_stem(&requested_output)
+    ));
+    let _ = fs::remove_file(&temp_output);
 
     let temp_dir = temp_root_dir(app).join(format!("sign-{}", job.id));
     fs::create_dir_all(&temp_dir).map_err(|err| err.to_string())?;
@@ -220,8 +421,8 @@ pub fn sign_ipa(
     args.push("-t".to_string());
     args.push(temp_dir.display().to_string());
     args.push("-o".to_string());
-    args.push(options.output_path.clone());
-    args.push(options.ipa_path.clone());
+    args.push(temp_output.display().to_string());
+    args.push(input_path.display().to_string());
 
     job.stage("signing");
     log_command(job, &args);
@@ -261,6 +462,7 @@ pub fn sign_ipa(
     })();
 
     let cleanup = || {
+        let _ = fs::remove_file(&temp_output);
         if !options.keep_temp {
             let _ = fs::remove_dir_all(&temp_dir);
         }
@@ -271,26 +473,40 @@ pub fn sign_ipa(
         return Err(err);
     }
 
-    let metadata = match fs::metadata(&options.output_path) {
-        Ok(metadata) => metadata,
+    let output_size = match fs::metadata(&temp_output) {
+        Ok(metadata) => metadata.len(),
         Err(_) => {
             cleanup();
             return Err("zsign 未生成输出文件".to_string());
         }
     };
-    if metadata.len() == 0 {
+    if let Err(err) = verify_signed_output(&temp_output, &expected) {
         cleanup();
-        return Err("zsign 生成了空文件，签名可能失败".to_string());
+        return Err(err);
     }
-    cleanup();
+    let final_path = match commit_signed_output(
+        &temp_output,
+        &requested_output,
+        options.overwrite_output,
+        target_before,
+    ) {
+        Ok(path) => path,
+        Err(err) => {
+            cleanup();
+            return Err(err);
+        }
+    };
+    if !options.keep_temp {
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 
     if let Some((cert_id, password)) = signing_credentials {
         crate::certs::remember_password(app, &cert_id, &password);
     }
 
     Ok(SignResult {
-        output_path: options.output_path.clone(),
-        output_size: metadata.len(),
+        output_path: final_path.display().to_string(),
+        output_size,
         duration_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -357,5 +573,164 @@ mod tests {
         assert!(options.inject_extensions);
         assert!(options.install_after_sign);
         assert!(options.keep_temp);
+        assert!(!options.overwrite_output);
+    }
+
+    #[test]
+    fn accepts_overwrite_output_from_renderer() {
+        let options = parse(json!({ "overwriteOutput": true }));
+        assert!(options.overwrite_output);
+    }
+
+    use super::{
+        commit_signed_output, file_signature, same_file, verify_signed_output, ExpectedBundle,
+    };
+    use std::fs;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "zsign-output-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    fn write(path: &Path, content: &[u8]) {
+        fs::write(path, content).expect("write fixture file");
+    }
+
+    fn write_ipa(path: &Path, version: &str, build: &str) {
+        let file = fs::File::create(path).expect("create fixture ipa");
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.example.fixture</string>
+  <key>CFBundleShortVersionString</key><string>{version}</string>
+  <key>CFBundleVersion</key><string>{build}</string>
+</dict>
+</plist>
+"#
+        );
+        zip.start_file("Payload/Fixture.app/Info.plist", options)
+            .expect("start info plist");
+        zip.write_all(plist.as_bytes()).expect("write info plist");
+        zip.finish().expect("finish fixture ipa");
+    }
+
+    #[test]
+    fn renames_output_instead_of_overwriting_existing_file() {
+        let dir = scratch_dir("rename");
+        let requested = dir.join("App-signed.ipa");
+        let temp = dir.join(".task.tmp.ipa");
+        write(&requested, b"old-output");
+        write(&temp, b"new-output");
+
+        let committed = commit_signed_output(&temp, &requested, false, None).expect("commit");
+
+        assert_ne!(committed, requested);
+        assert_eq!(fs::read(&requested).expect("old output"), b"old-output");
+        assert_eq!(fs::read(&committed).expect("new output"), b"new-output");
+        assert!(!temp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replaces_target_only_when_signature_is_unchanged() {
+        let dir = scratch_dir("replace");
+        let requested = dir.join("App-signed.ipa");
+        let temp = dir.join(".task.tmp.ipa");
+        write(&requested, b"old-output");
+        let before = file_signature(&requested);
+        write(&temp, b"new-output");
+
+        let committed =
+            commit_signed_output(&temp, &requested, true, before).expect("replace unchanged target");
+
+        assert_eq!(committed, requested);
+        assert_eq!(fs::read(&requested).expect("replaced output"), b"new-output");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuses_to_replace_target_changed_after_confirmation() {
+        let dir = scratch_dir("changed");
+        let requested = dir.join("App-signed.ipa");
+        let temp = dir.join(".task.tmp.ipa");
+        write(&requested, b"old-output");
+        let before = file_signature(&requested);
+        write(&requested, b"changed-by-another-process");
+        write(&temp, b"new-output");
+
+        let result = commit_signed_output(&temp, &requested, true, before);
+
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read(&requested).expect("target kept"),
+            b"changed-by-another-process"
+        );
+        assert!(temp.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_symlink_alias_of_the_input() {
+        let dir = scratch_dir("alias");
+        let input = dir.join("App.ipa");
+        let alias = dir.join("App-link.ipa");
+        write(&input, b"input");
+        std::os::unix::fs::symlink(&input, &alias).expect("create symlink");
+
+        assert!(same_file(&input, &alias));
+        assert!(!same_file(&input, &dir.join("Other.ipa")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verifies_bundle_metadata_of_signed_output() {
+        let dir = scratch_dir("verify");
+        let output = dir.join("signed.ipa");
+        write_ipa(&output, "2.0", "2.0");
+
+        let expected = ExpectedBundle {
+            bundle_id: Some("com.example.fixture".to_string()),
+            version: Some("2.0".to_string()),
+            build: Some("2.0".to_string()),
+        };
+        assert!(verify_signed_output(&output, &expected).is_ok());
+
+        let mismatch = ExpectedBundle {
+            bundle_id: Some("com.example.fixture".to_string()),
+            version: Some("3.0".to_string()),
+            build: Some("3.0".to_string()),
+        };
+        assert!(verify_signed_output(&output, &mismatch).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_unreadable_signed_output() {
+        let dir = scratch_dir("broken");
+        let output = dir.join("broken.ipa");
+        write(&output, b"not a zip");
+
+        let expected = ExpectedBundle {
+            bundle_id: None,
+            version: None,
+            build: None,
+        };
+        assert!(verify_signed_output(&output, &expected).is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,6 +23,7 @@ import { AppIcon } from '../components/ui'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import { JobProgress } from '../components/JobProgress'
 import { CopyButton } from '../components/CopyButton'
+import { Modal } from '../components/Modal'
 import {
   connectionLabel,
   expiryLabel,
@@ -37,6 +38,7 @@ export function SignPage(): React.JSX.Element {
   const {
     selectedIpa,
     outputPath,
+    outputPathSuggested,
     setOutputPath,
     openIpa,
     clearIpa,
@@ -66,6 +68,8 @@ export function SignPage(): React.JSX.Element {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [lastInstallRequested, setLastInstallRequested] = useState(false)
+  const [outputConflictOpen, setOutputConflictOpen] = useState(false)
+  const syncedOutputJob = useRef<string | null>(null)
 
   const {
     mode,
@@ -157,6 +161,14 @@ export function SignPage(): React.JSX.Element {
   const installRequested =
     lastInstallRequested || (signJob?.kind === 'sign' && Boolean(signJob.result?.installed))
 
+  useEffect(() => {
+    if (!signJob || signJob.status !== 'success' || !signJob.result?.outputPath) return
+    if (syncedOutputJob.current === signJob.jobId) return
+    syncedOutputJob.current = signJob.jobId
+    // The backend may renumber a conflicting target; keep the draft on the real path.
+    setOutputPath(signJob.result.outputPath, { suggested: true })
+  }, [setOutputPath, signJob])
+
   const warnings: Array<{ tone: 'warn' | 'danger'; text: string }> = []
   if (mode === 'cert') {
     if (!selectedCert) {
@@ -205,31 +217,8 @@ export function SignPage(): React.JSX.Element {
     if (paths[0]) await openIpa(paths[0])
   }
 
-  const handleStart = async (): Promise<void> => {
-    setFormError(null)
-    if (!selectedIpa) {
-      setFormError('请先载入 IPA 文件')
-      return
-    }
-    if (!outputPath.trim() || !outputPath.toLowerCase().endsWith('.ipa')) {
-      setFormError('请设置有效的输出路径（.ipa）')
-      return
-    }
-    if (mode === 'cert') {
-      if (!selectedCert) {
-        setFormError('请选择签名证书，或切换到 Ad-hoc 模式')
-        return
-      }
-      if (selectedCert.requiresPassword && !certPasswordAvailable && password.length === 0) {
-        setFormError('请输入证书密码')
-        return
-      }
-    }
-    if (installAfter && !selectedDevice) {
-      setFormError('请选择一个已连接的设备，或关闭“签名后安装”')
-      return
-    }
-
+  const submitSign = async (overwrite: boolean): Promise<void> => {
+    if (!selectedIpa) return
     const installRequestedNow = installAfter && Boolean(selectedDevice)
     setLastInstallRequested(installRequestedNow)
 
@@ -255,11 +244,55 @@ export function SignPage(): React.JSX.Element {
       installDeviceUdid: installRequestedNow ? selectedDevice?.udid : undefined,
       installDeviceConnection: installRequestedNow ? selectedDevice?.connection : undefined,
       installDeviceVersion: installRequestedNow ? selectedDevice?.productVersion : undefined,
-      keepTemp: false
+      keepTemp: false,
+      overwriteOutput: overwrite
     })
     if (!job) {
       pushToast('error', '签名任务启动失败')
     }
+  }
+
+  const handleStart = async (): Promise<void> => {
+    setFormError(null)
+    if (!selectedIpa) {
+      setFormError('请先载入 IPA 文件')
+      return
+    }
+    if (!outputPath.trim() || !outputPath.toLowerCase().endsWith('.ipa')) {
+      setFormError('请设置有效的输出路径（.ipa）')
+      return
+    }
+    if (mode === 'cert') {
+      if (!selectedCert) {
+        setFormError('请选择签名证书，或切换到 Ad-hoc 模式')
+        return
+      }
+      if (selectedCert.requiresPassword && !certPasswordAvailable && password.length === 0) {
+        setFormError('请输入证书密码')
+        return
+      }
+    }
+    if (installAfter && !selectedDevice) {
+      setFormError('请选择一个已连接的设备，或关闭“签名后安装”')
+      return
+    }
+
+    let exists = false
+    try {
+      exists = await window.studio.sign.checkOutput(outputPath)
+    } catch {
+      exists = false
+    }
+    if (exists && !outputPathSuggested) {
+      setOutputConflictOpen(true)
+      return
+    }
+    await submitSign(false)
+  }
+
+  const confirmOutputConflict = async (overwrite: boolean): Promise<void> => {
+    setOutputConflictOpen(false)
+    await submitSign(overwrite)
   }
 
   const retryInstall = async (): Promise<void> => {
@@ -878,6 +911,37 @@ export function SignPage(): React.JSX.Element {
           </section>
         </aside>
       </div>
+
+      <Modal
+        open={outputConflictOpen}
+        title="输出文件已存在"
+        description="签名结果不会直接覆盖已有文件，请选择处理方式。"
+        onClose={() => setOutputConflictOpen(false)}
+        width={560}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOutputConflictOpen(false)}>
+              取消
+            </Button>
+            <Button variant="subtle" onClick={() => void confirmOutputConflict(false)}>
+              保留两份
+            </Button>
+            <Button variant="primary" onClick={() => void confirmOutputConflict(true)}>
+              替换目标
+            </Button>
+          </>
+        }
+      >
+        <div className="inline-warning">
+          <AlertTriangle size={14} />
+          <span style={{ flex: 1 }}>
+            保留两份会自动编号保存；替换会覆盖当前目标文件，且仅当它未被其他程序修改时执行。
+          </span>
+        </div>
+        <div className="readonly-box mono" style={{ marginTop: 10 }} title={outputPath}>
+          {outputPath}
+        </div>
+      </Modal>
     </div>
   )
 }

@@ -75,7 +75,8 @@ interface StudioContextValue {
   activeCert: CertAsset | undefined
   selectedIpa: IpaInfo | null
   outputPath: string
-  setOutputPath: (value: string) => void
+  outputPathSuggested: boolean
+  setOutputPath: (value: string, options?: { suggested?: boolean }) => void
   openIpa: (path: string) => Promise<IpaInfo | null>
   clearIpa: () => void
   signDraft: SignDraft
@@ -123,7 +124,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const [devicesError, setDevicesError] = useState<string | undefined>()
   const [route, setRoute] = useState<Route>('sign')
   const [selectedIpa, setSelectedIpa] = useState<IpaInfo | null>(null)
-  const [outputPath, setOutputPath] = useState('')
+  const [outputPath, setOutputPathState] = useState('')
+  const [outputPathSuggested, setOutputPathSuggested] = useState(false)
   const [signDraft, setSignDraft] = useState<SignDraft>(() => createSignDraft())
   const [stashedDraft, setStashedDraft] = useState<StashedDraft | null>(null)
   const [jobSourceName, setJobSourceName] = useState<string | null>(null)
@@ -169,6 +171,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const updateSignDraft = useCallback((patch: SignDraftUpdater): void => {
     setSignDraft((prev) => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch }))
   }, [])
+
+  const setOutputPath = useCallback(
+    (value: string, options?: { suggested?: boolean }): void => {
+      setOutputPathState(value)
+      setOutputPathSuggested(Boolean(options?.suggested))
+    },
+    []
+  )
 
   const pushToast = useCallback(
     (kind: ToastItem['kind'], title: string, message?: string): void => {
@@ -282,7 +292,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         }
 
         setSelectedIpa(info)
-        setOutputPath(output)
+        setOutputPath(output, { suggested: true })
         setRoute('sign')
         pushToast('success', '已载入 IPA', info.name)
         return info
@@ -294,7 +304,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         if (ipaRequestId.current === requestId) setLoadingKey('ipa', false)
       }
     },
-    [pushToast, setLoadingKey]
+    [pushToast, setLoadingKey, setOutputPath]
   )
 
   const clearIpa = useCallback((): void => {
@@ -305,7 +315,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     setOutputPath('')
     setStashedDraft(null)
     setSignDraft((draft) => withClearedPackageFields({ ...draft, ipaPath: null }))
-  }, [setLoadingKey])
+  }, [setLoadingKey, setOutputPath])
 
   const applyStashedDraft = useCallback((): void => {
     if (!stashedDraft) return
@@ -531,6 +541,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     activeCert,
     selectedIpa,
     outputPath,
+    outputPathSuggested,
     setOutputPath,
     openIpa,
     clearIpa,
