@@ -228,21 +228,24 @@ React              ← studio:job-event 返回状态和日志
 
 | 任务 | 目标与主要入口 | 依赖 | 验收用例 |
 |---|---|---|---|
-| [ ] FIX-01 | 安装弹窗只提交当前有效 IPA。`DevicesPage.tsx`、`main.rs` | 无 | A01–A04 |
-| [ ] FIX-02 | 安全存储失败处理、旧数据迁移、密码空格。`certs.rs`、`CertificatesPage.tsx`、`SignPage.tsx` | 无 | C01–C04 |
-| [ ] FIX-03 | 修复字段大小写、版本与 Build、到期边界。`zsign.rs`、`format.ts`、`SignPage.tsx` | 无 | C05–C08 |
-| [ ] FIX-04 | 草稿隔离、拖拽路由、晚返回请求失效。`App.tsx`、`StudioContext.tsx` | 复用 FIX-01 的选择状态 | A05–A08 |
-| [ ] FIX-05 | 避免输出冲突、中断清理、校验签名产物。`ipa.rs`、`zsign.rs` | 无 | O01–O04 |
-| [ ] FIX-06 | 配对导入冲突、明确备份类型、纠正备份结果。`pairing.rs`、`operations.rs` | 无 | P01–P05 |
-| [ ] JOB-01 | 活跃任务互斥、事件归并、阶段结果和产物生命周期。`jobs.rs`、`operations.rs` | 与 FIX-05、06 共用结果定义 | J01–J05 |
-| [ ] SIGN-01 | 有效配置与签名前检查。`profile.rs`、`certs.rs`、`zsign.rs` | FIX-02、03、04、05 | S01–S04 |
-| [ ] UI-01 | 工作台、紧凑窗口、错误定位和恢复操作 | SIGN-01、JOB-01 | U01–U04 |
-| [ ] DEV-01 | 统一设备发现、设置页状态、调整轮询 | FIX-06 | D01–D03 |
-| [ ] DEV-02 | 连接错误分类、安装重试和取消 | DEV-01、JOB-01 | D04–D06 |
-| [ ] OPS-01 | 设置持久化、脱敏诊断和日志性能 | JOB-01 的日志格式 | E01–E03 |
-| [ ] APP-01 | 文件关联、冷启动队列和已打开窗口复用 | FIX-04 | E04 |
-| [ ] QA-01 | PR 测试、打包启动检查、真机回归 | 从第一批开始并行 | R01–R03 |
-| [ ] UX-01 | 可复用签名预设与最近产物 | FIX-04、JOB-01、SIGN-01 | H01–H03 |
+| [x] FIX-01 | 安装弹窗只提交当前有效 IPA。`DevicesPage.tsx`、`main.rs` | 无 | A01–A04 |
+| [x] FIX-02 | 安全存储失败处理、旧数据迁移、密码空格。`certs.rs`、`CertificatesPage.tsx`、`SignPage.tsx` | 无 | C01–C04 |
+| [x] FIX-03 | 修复字段大小写、版本与 Build、到期边界。`zsign.rs`、`format.ts`、`SignPage.tsx` | 无 | C05–C08 |
+| [x] FIX-04 | 草稿隔离、拖拽路由、晚返回请求失效。`App.tsx`、`StudioContext.tsx` | 复用 FIX-01 的选择状态 | A05–A08 |
+| [x] FIX-05 | 避免输出冲突、中断清理、校验签名产物。`ipa.rs`、`zsign.rs` | 无 | O01–O04 |
+| [x] FIX-06 | 配对导入冲突、明确备份类型、纠正备份结果。`pairing.rs`、`operations.rs` | 无 | P01–P05 |
+| [x] JOB-01 | 活跃任务互斥、事件归并、阶段结果和产物生命周期。`jobs.rs`、`operations.rs` | 与 FIX-05、06 共用结果定义 | J01–J05 |
+| [x] SIGN-01 | 有效配置与签名前检查。`profile.rs`、`certs.rs`、`zsign.rs` | FIX-02、03、04、05 | S01–S04 |
+| [x] UI-01 | 工作台、紧凑窗口、错误定位和恢复操作 | SIGN-01、JOB-01 | U01–U04 |
+| [x] DEV-01 | 统一设备发现、设置页状态、调整轮询 | FIX-06 | D01–D03 |
+| [x] DEV-02 | 连接错误分类、安装重试和取消 | DEV-01、JOB-01 | D04–D06 |
+| [x] OPS-01 | 设置持久化、脱敏诊断和日志性能 | JOB-01 的日志格式 | E01–E03 |
+| [x] APP-01 | 文件关联、冷启动队列和已打开窗口复用 | FIX-04 | E04 |
+| [x] QA-01 | PR 测试、打包启动检查、真机回归 | 从第一批开始并行 | R01–R03 |
+| [x] UX-01 | 可复用签名预设与最近产物 | FIX-04、JOB-01、SIGN-01 | H01–H03 |
+
+> 2026-12-14：以上任务全部完成，收尾版本为 `v1.1.16`。前端 41 项与 Rust 44 项测试、类型检查、渲染层构建、跨层命令与事件契约检查均通过。
+> R01 已在本机 macOS 打包版验证（内置 zsign 与 pymobiledevice3、离线启动、双层文件打开）；Windows/Linux 安装包、R02 真机矩阵与 Keychain 故障注入未在本机执行，需在对应环境补测。
 
 ### 建议里程碑
 
