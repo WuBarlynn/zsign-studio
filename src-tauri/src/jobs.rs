@@ -1,7 +1,7 @@
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
@@ -61,6 +61,7 @@ pub struct JobState {
     pub transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<JobResult>,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -77,17 +78,28 @@ pub struct Job {
     app: AppHandle,
     state: Mutex<JobState>,
     cancel: Arc<AtomicBool>,
-    lines: Mutex<Vec<String>>,
+    lines: Mutex<Vec<JobLogLine>>,
+    seq: AtomicU64,
+}
+
+fn blocks_new_job(status: &str) -> bool {
+    status == "running" || status == "canceling"
 }
 
 impl Job {
     fn emit_state(&self) {
-        let snapshot = self.snapshot();
+        let (seq, snapshot) = {
+            let mut state = self.state.lock().unwrap();
+            let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+            state.seq = seq;
+            (seq, state.clone())
+        };
         let _ = self.app.emit(
             "studio:job-event",
             json!({
                 "type": "state",
                 "jobId": self.id,
+                "seq": seq,
                 "state": snapshot
             }),
         );
@@ -110,30 +122,43 @@ impl Job {
         if clean.trim().is_empty() {
             return;
         }
+        let entry = JobLogLine {
+            job_id: self.id.clone(),
+            line: clean,
+            stream: stream.to_string(),
+        };
         {
             let mut lines = self.lines.lock().unwrap();
-            lines.push(clean.clone());
+            lines.push(entry.clone());
             if lines.len() > 4000 {
                 let excess = lines.len() - 4000;
                 lines.drain(0..excess);
             }
         }
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.app.emit(
             "studio:job-event",
             json!({
                 "type": "log",
                 "jobId": self.id,
-                "line": {
-                    "jobId": self.id,
-                    "line": clean,
-                    "stream": stream
-                }
+                "seq": seq,
+                "line": entry
             }),
         );
     }
 
     pub fn log_text(&self) -> String {
-        self.lines.lock().unwrap().join("\n")
+        self.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn logs(&self) -> Vec<JobLogLine> {
+        self.lines.lock().unwrap().clone()
     }
 
     pub fn stage(&self, stage: &str) {
@@ -150,15 +175,30 @@ impl Job {
     pub fn set_transport(&self, transport: &str) {
         {
             let mut state = self.state.lock().unwrap();
+            if state.status != "running" {
+                return;
+            }
             state.transport = Some(transport.to_string());
         }
+        self.emit_state();
+    }
+
+    pub fn request_cancel(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.status != "running" {
+                return;
+            }
+            state.status = "canceling".to_string();
+        }
+        self.cancel.store(true, Ordering::SeqCst);
         self.emit_state();
     }
 
     pub fn finish(&self, status: &str, error: Option<String>, result: Option<JobResult>) {
         {
             let mut state = self.state.lock().unwrap();
-            if state.status != "running" {
+            if !blocks_new_job(&state.status) {
                 return;
             }
             state.status = status.to_string();
@@ -190,12 +230,11 @@ impl Default for JobManager {
 
 impl JobManager {
     pub fn start(&self, app: &AppHandle, kind: &str) -> Result<Arc<Job>, String> {
-        {
-            let active = self.active.lock().unwrap();
-            if let Some(job) = active.as_ref() {
-                if job.snapshot().status == "running" {
-                    return Err("已有任务正在进行，请等待完成或先取消。".to_string());
-                }
+        // Check and register inside one critical section so two submissions cannot both pass.
+        let mut active = self.active.lock().unwrap();
+        if let Some(job) = active.as_ref() {
+            if blocks_new_job(&job.snapshot().status) {
+                return Err("已有任务正在进行，请等待完成或先取消。".to_string());
             }
         }
         let job = Arc::new(Job {
@@ -212,9 +251,11 @@ impl JobManager {
                 error: None,
                 transport: None,
                 result: None,
+                seq: 0,
             }),
             cancel: Arc::new(AtomicBool::new(false)),
             lines: Mutex::new(Vec::new()),
+            seq: AtomicU64::new(0),
         });
         // The job id is generated after the struct literal; patch it in.
         {
@@ -225,19 +266,9 @@ impl JobManager {
             let mut jobs = self.jobs.lock().unwrap();
             jobs.insert(job.id.clone(), job.clone());
         }
-        {
-            let mut active = self.active.lock().unwrap();
-            *active = Some(job.clone());
-        }
-        let snapshot = job.snapshot();
-        let _ = app.emit(
-            "studio:job-event",
-            json!({
-                "type": "state",
-                "jobId": job.id,
-                "state": snapshot
-            }),
-        );
+        *active = Some(job.clone());
+        drop(active);
+        job.emit_state();
         Ok(job)
     }
 
@@ -250,17 +281,18 @@ impl JobManager {
             .lock()
             .unwrap()
             .as_ref()
-            .filter(|job| job.snapshot().status == "running")
+            .filter(|job| blocks_new_job(&job.snapshot().status))
             .cloned()
     }
 
     pub fn cancel(&self, id: &str) -> bool {
         if let Some(job) = self.get(id) {
-            job.cancel.store(true, Ordering::SeqCst);
-            true
-        } else {
-            false
+            if blocks_new_job(&job.snapshot().status) {
+                job.request_cancel();
+                return true;
+            }
         }
+        false
     }
 
     pub fn release(&self, job: &Arc<Job>) {
@@ -291,4 +323,46 @@ pub fn report_job_failure(job: &Arc<Job>, message: &str) {
         Some(message.to_string()),
         None,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{blocks_new_job, InstalledInfo, JobResult, JobState};
+
+    #[test]
+    fn blocks_new_jobs_while_running_or_canceling() {
+        assert!(blocks_new_job("running"));
+        assert!(blocks_new_job("canceling"));
+        assert!(!blocks_new_job("success"));
+        assert!(!blocks_new_job("failed"));
+        assert!(!blocks_new_job("canceled"));
+    }
+
+    #[test]
+    fn serializes_sequence_and_stage_results() {
+        let state = JobState {
+            job_id: "job-1".to_string(),
+            kind: "sign".to_string(),
+            status: "success".to_string(),
+            stage: "packaging".to_string(),
+            started_at: 1,
+            finished_at: Some(2),
+            error: None,
+            transport: None,
+            result: Some(JobResult {
+                output_path: Some("/tmp/App-signed.ipa".to_string()),
+                installed: Some(InstalledInfo {
+                    ok: false,
+                    transport: "USB".to_string(),
+                    error: Some("device disconnected".to_string()),
+                }),
+                ..Default::default()
+            }),
+            seq: 7,
+        };
+        let value = serde_json::to_value(&state).expect("job state serializes");
+        assert_eq!(value["seq"], 7);
+        assert_eq!(value["result"]["installed"]["ok"], false);
+        assert_eq!(value["result"]["outputPath"], "/tmp/App-signed.ipa");
+    }
 }

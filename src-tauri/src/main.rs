@@ -23,7 +23,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::certs::ImportCertRequest;
 use crate::exec::{run_command, tail_lines, RunOptions};
-use crate::jobs::{JobManager, JobState};
+use crate::jobs::{JobLogLine, JobManager, JobState};
 use crate::settings::{SettingsState, StudioSettings};
 use crate::zsign::SignOptions;
 
@@ -710,12 +710,25 @@ fn jobs_cancel(app: AppHandle, job_id: String) -> bool {
 #[tauri::command]
 fn jobs_get(app: AppHandle, id: Option<String>) -> Option<JobState> {
     let manager = app.state::<JobManager>();
-    let job = id
-        .as_deref()
+    id.as_deref()
         .filter(|value| !value.is_empty())
         .and_then(|value| manager.get(value))
-        .or_else(|| manager.active());
-    job.map(|job| job.snapshot())
+        .map(|job| job.snapshot())
+}
+
+#[tauri::command]
+fn jobs_active(app: AppHandle) -> Option<JobState> {
+    app.state::<JobManager>()
+        .active()
+        .map(|job| job.snapshot())
+}
+
+#[tauri::command]
+fn jobs_logs(app: AppHandle, id: String) -> Vec<JobLogLine> {
+    app.state::<JobManager>()
+        .get(&id)
+        .map(|job| job.logs())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -877,6 +890,8 @@ fn main() {
             sign_output_exists,
             jobs_cancel,
             jobs_get,
+            jobs_active,
+            jobs_logs,
             sign_pick_dylibs,
             sign_pick_output
         ])

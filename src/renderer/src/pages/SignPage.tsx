@@ -32,6 +32,7 @@ import {
   shortUdid
 } from '../lib/format'
 import { resolveVersionAndBuild } from '../lib/sign-version'
+import { isJobBusy } from '../lib/job-status'
 import type { SignMode } from '../lib/sign-draft'
 
 export function SignPage(): React.JSX.Element {
@@ -148,7 +149,7 @@ export function SignPage(): React.JSX.Element {
     setPassword('')
   }, [certId])
 
-  const busy = activeJob?.status === 'running'
+  const busy = isJobBusy(activeJob?.status)
   const effective = resolveVersionAndBuild(
     bundleVersion,
     selectedIpa?.version ?? '',

@@ -7,6 +7,7 @@ import type {
   CertAsset,
   EnvStatus,
   JobEvent,
+  JobLogLine,
   JobState,
   PairingRecordFile,
   StudioSettings,
@@ -97,6 +98,8 @@ const api: StudioApi = {
   },
   jobs: {
     get: (id) => invoke<JobState | null>('jobs_get', { id }),
+    active: () => invoke<JobState | null>('jobs_active'),
+    logs: (id) => invoke<JobLogLine[]>('jobs_logs', { id }),
     onEvent: (callback) => subscribe<JobEvent>('studio:job-event', callback)
   },
   dialog: {

@@ -31,7 +31,7 @@ pub fn start_sign_operation(
                     udid: None,
                     transport: None,
                 };
-                if options.install_after_sign {
+                if options.install_after_sign && !job_handle.is_canceled() {
                     if let Some(udid) = options.install_device_udid.clone() {
                         let connection = options
                             .install_device_connection

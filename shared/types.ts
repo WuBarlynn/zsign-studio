@@ -139,7 +139,7 @@ export interface JobResult {
 }
 
 export type JobKind = 'sign' | 'install' | 'pair' | 'wifi'
-export type JobStatus = 'running' | 'success' | 'failed' | 'canceled'
+export type JobStatus = 'running' | 'canceling' | 'success' | 'failed' | 'canceled'
 export type JobStage = 'preparing' | 'signing' | 'packaging' | 'installing' | 'pairing' | 'done'
 
 export interface JobLogLine {
@@ -158,11 +158,13 @@ export interface JobState {
   error?: string
   transport?: string
   result?: JobResult
+  seq: number
 }
 
 export interface JobEvent {
   type: 'log' | 'state'
   jobId: string
+  seq?: number
   line?: JobLogLine
   state?: JobState
 }

@@ -27,6 +27,7 @@ import {
   type InstallSelection
 } from '../lib/install-selection'
 import { pushDropConsumer } from '../lib/drop-router'
+import { isJobBusy } from '../lib/job-status'
 import type { IosDevice } from '@shared/types'
 
 function connectionIcon(connection: IosDevice['connection']): React.ReactNode {
@@ -91,7 +92,7 @@ export function DevicesPage(): React.JSX.Element {
   }, [pairing])
 
   const openInstall = (device: IosDevice): void => {
-    if (activeJob?.status === 'running') {
+    if (isJobBusy(activeJob?.status)) {
       pushToast('warning', '当前有任务正在执行', '请等待任务完成或取消后再开始新的安装')
       return
     }
@@ -106,7 +107,7 @@ export function DevicesPage(): React.JSX.Element {
   }
 
   const closeInstall = (): void => {
-    if (installJob?.status === 'running') return
+    if (isJobBusy(installJob?.status)) return
     // A pending inspection must not populate the dialog after it was closed.
     installRequestId.current += 1
     if (installSelection.status === 'loading') setInstallSelection({ status: 'empty' })
@@ -138,7 +139,7 @@ export function DevicesPage(): React.JSX.Element {
       id: 'install-dialog',
       handle: (paths) => {
         const ipas = paths.filter((path) => path.toLowerCase().endsWith('.ipa'))
-        if (installJob?.status === 'running' || installSubmittingRef.current) {
+        if (isJobBusy(installJob?.status) || installSubmittingRef.current) {
           pushToast('warning', '安装进行中', '任务执行期间不能替换安装包')
           return true
         }
@@ -172,7 +173,7 @@ export function DevicesPage(): React.JSX.Element {
       )
       return
     }
-    if (installSubmittingRef.current || installJob?.status === 'running') return
+    if (installSubmittingRef.current || isJobBusy(installJob?.status)) return
     const current = devices.find(
       (device) => device.udid.toLowerCase() === installTarget.udid.toLowerCase()
     )
@@ -396,9 +397,9 @@ export function DevicesPage(): React.JSX.Element {
                       size="sm"
                       icon={<Download size={15} />}
                       onClick={() => openInstall(device)}
-                      disabled={activeJob?.status === 'running'}
+                      disabled={isJobBusy(activeJob?.status)}
                       title={
-                        activeJob?.status === 'running'
+                        isJobBusy(activeJob?.status)
                           ? '当前有任务正在执行'
                           : '选择已签名的 IPA 安装到该设备'
                       }
@@ -487,10 +488,10 @@ export function DevicesPage(): React.JSX.Element {
         dismissible={installJob?.status !== 'running'}
         footer={
           <>
-            <Button variant="ghost" onClick={closeInstall} disabled={installJob?.status === 'running'}>
+            <Button variant="ghost" onClick={closeInstall} disabled={isJobBusy(installJob?.status)}>
               关闭
             </Button>
-            {installJob?.status === 'running' ? (
+            {isJobBusy(installJob?.status) ? (
               <Button variant="ghost" onClick={() => void cancelActiveJob()}>
                 取消安装
               </Button>

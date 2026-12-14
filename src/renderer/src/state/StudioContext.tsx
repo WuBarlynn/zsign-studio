@@ -17,6 +17,7 @@ import type {
   IpaInfo,
   JobLogLine,
   JobState,
+  JobStatus,
   PairingRecordFile,
   SignOptions,
   StudioSettings
@@ -30,6 +31,7 @@ import {
   type PackageFields,
   type SignDraft
 } from '../lib/sign-draft'
+import { isJobBusy } from '../lib/job-status'
 
 export type Route = 'sign' | 'devices' | 'certs' | 'pairing' | 'settings'
 
@@ -110,6 +112,10 @@ const StudioContext = createContext<StudioContextValue | null>(null)
 const MAX_JOB_LOG_LINES = 1500
 const DEVICE_POLL_INTERVAL = 4500
 
+function isJobTerminal(status: JobStatus): boolean {
+  return status === 'success' || status === 'failed' || status === 'canceled'
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
@@ -151,6 +157,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const signDraftRef = useRef<SignDraft>(signDraft)
   const ipaRequestId = useRef(0)
   const handledCertSeed = useRef(false)
+  const jobSeq = useRef<Map<string, number>>(new Map())
 
   useEffect(() => {
     settingsRef.current = settings
@@ -330,6 +337,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   const beginJob = useCallback(
     (job: JobState): JobState => {
+      jobSeq.current.set(job.jobId, job.seq ?? 0)
+      activeJobRef.current = job
       setActiveJob(job)
       setJobLogs([])
       return job
@@ -401,11 +410,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   const cancelActiveJob = useCallback(async (): Promise<void> => {
     const job = activeJobRef.current
-    if (!job) return
+    if (!job || job.status !== 'running') return
     await window.studio.sign.cancel(job.jobId)
   }, [])
 
   const clearJob = useCallback((): void => {
+    activeJobRef.current = null
     setActiveJob(null)
     setJobLogs([])
     setJobSourceName(null)
@@ -413,26 +423,55 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   useEffect(() => {
     const unsubscribe = window.studio.jobs.onEvent((event) => {
+      const seq = event.seq ?? 0
+      if (seq > 0) {
+        // Merge by job id and sequence so a late running snapshot cannot rewind a terminal state.
+        const last = jobSeq.current.get(event.jobId) ?? 0
+        if (seq <= last) return
+        jobSeq.current.set(event.jobId, seq)
+      }
+
       if (event.type === 'log' && event.line) {
+        const current = activeJobRef.current
+        if (!current || current.jobId !== event.jobId) return
         setJobLogs((prev) => {
           const next = [...prev, event.line!]
           return next.length > MAX_JOB_LOG_LINES ? next.slice(-MAX_JOB_LOG_LINES) : next
         })
         return
       }
-      if (event.type === 'state' && event.state) {
-        const state = event.state
-        setActiveJob(state)
-        if (state.status === 'running') return
-        const key = `${state.jobId}:${state.status}`
-        if (handledJobs.current.has(key)) return
-        handledJobs.current.add(key)
+      if (event.type !== 'state' || !event.state) return
 
-        if (state.status === 'failed') {
-          pushToast('error', state.kind === 'sign' ? '签名失败' : state.kind === 'install' ? '安装失败' : '操作失败', state.error)
-        } else if (state.status === 'canceled') {
-          pushToast('info', '任务已取消')
-        } else if (state.status === 'success') {
+      const state = event.state
+      const current = activeJobRef.current
+      if (
+        current &&
+        current.jobId === state.jobId &&
+        isJobTerminal(current.status) &&
+        !isJobTerminal(state.status)
+      ) {
+        return
+      }
+      if (
+        current &&
+        current.jobId !== state.jobId &&
+        isJobBusy(current.status) &&
+        isJobBusy(state.status)
+      ) {
+        return
+      }
+      activeJobRef.current = state
+      setActiveJob(state)
+      if (isJobBusy(state.status)) return
+      const key = `${state.jobId}:${state.status}`
+      if (handledJobs.current.has(key)) return
+      handledJobs.current.add(key)
+
+      if (state.status === 'failed') {
+        pushToast('error', state.kind === 'sign' ? '签名失败' : state.kind === 'install' ? '安装失败' : '操作失败', state.error)
+      } else if (state.status === 'canceled') {
+        pushToast('info', '任务已取消')
+      } else if (state.status === 'success') {
           if (state.kind === 'sign') {
             if (state.result?.installed?.ok) {
               pushToast('success', '签名并安装完成', state.result.installed.transport)
@@ -470,7 +509,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         if (state.kind === 'pair') {
           void refreshPairing()
         }
-      }
     })
     return unsubscribe
   }, [pushToast, refreshDevices, refreshPairing])
@@ -492,6 +530,19 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
           installAfter: appSettings.autoInstallAfterSign,
           deviceUdid: appSettings.lastDeviceUdid ?? draft.deviceUdid
         }))
+
+        // Reattach to a task that kept running while the UI was reloaded.
+        const restored = await window.studio.jobs.active()
+        if (restored) {
+          const last = jobSeq.current.get(restored.jobId) ?? 0
+          if ((restored.seq ?? 0) >= last) {
+            jobSeq.current.set(restored.jobId, restored.seq ?? 0)
+            activeJobRef.current = restored
+            setActiveJob(restored)
+            const logs = await window.studio.jobs.logs(restored.jobId)
+            setJobLogs(logs.slice(-MAX_JOB_LOG_LINES))
+          }
+        }
       } catch (err) {
         pushToast('error', '应用初始化失败', errorMessage(err))
       } finally {
@@ -507,7 +558,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.hidden) return
-      if (activeJobRef.current?.status === 'running') return
+      if (isJobBusy(activeJobRef.current?.status)) return
       void refreshDevices(true)
     }, DEVICE_POLL_INTERVAL)
     return () => window.clearInterval(timer)

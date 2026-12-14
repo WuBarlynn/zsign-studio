@@ -13,6 +13,7 @@ import type { JobLogLine, JobState } from '@shared/types'
 import { Button, Spinner } from './ui'
 import { LogConsole } from './LogConsole'
 import { formatDuration } from '../lib/format'
+import { isJobBusy } from '../lib/job-status'
 
 type StepState = 'done' | 'active' | 'pending' | 'error' | 'canceled' | 'skipped'
 
@@ -86,7 +87,7 @@ export function JobProgress({
   const [logsTouched, setLogsTouched] = useState(false)
 
   useEffect(() => {
-    if (!job || job.status !== 'running') return
+    if (!job || !isJobBusy(job.status)) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
@@ -94,7 +95,7 @@ export function JobProgress({
 
   useEffect(() => {
     if (!job) return
-    if (job.status === 'running' && !logsTouched) {
+    if (isJobBusy(job.status) && !logsTouched) {
       setShowLogs(true)
     }
     if (job.status === 'failed') {
@@ -139,16 +140,15 @@ export function JobProgress({
     return 'pending'
   }
 
-  const statusIcon =
-    job.status === 'running' ? (
-      <Loader2 size={20} className="spin" />
-    ) : job.status === 'success' ? (
-      <CheckCircle2 size={20} />
-    ) : job.status === 'failed' ? (
-      <XCircle size={20} />
-    ) : (
-      <Ban size={20} />
-    )
+  const statusIcon = isJobBusy(job.status) ? (
+    <Loader2 size={20} className="spin" />
+  ) : job.status === 'success' ? (
+    <CheckCircle2 size={20} />
+  ) : job.status === 'failed' ? (
+    <XCircle size={20} />
+  ) : (
+    <Ban size={20} />
+  )
 
   return (
     <div className={`job-card job-${job.status}`}>
@@ -157,16 +157,18 @@ export function JobProgress({
           <span className="job-status-icon">{statusIcon}</span>
           <div>
             <div className="job-title-text">
-              {job.status === 'running'
-                ? runningTitle(job)
-                : job.status === 'success'
-                  ? successTitle(job)
-                  : job.status === 'failed'
-                    ? '任务失败'
-                    : '任务已取消'}
+              {job.status === 'canceling'
+                ? '正在取消…'
+                : job.status === 'running'
+                  ? runningTitle(job)
+                  : job.status === 'success'
+                    ? successTitle(job)
+                    : job.status === 'failed'
+                      ? '任务失败'
+                      : '任务已取消'}
             </div>
             <div className="job-meta">
-              {job.status === 'running' ? `已用时 ${formatDuration(elapsed)}` : `耗时 ${formatDuration(elapsed)}`}
+              {isJobBusy(job.status) ? `已用时 ${formatDuration(elapsed)}` : `耗时 ${formatDuration(elapsed)}`}
               {job.transport ? ` · ${job.transport}` : ''}
             </div>
           </div>
@@ -179,6 +181,10 @@ export function JobProgress({
           {job.status === 'running' ? (
             <Button size="sm" variant="ghost" onClick={onCancel}>
               取消
+            </Button>
+          ) : job.status === 'canceling' ? (
+            <Button size="sm" variant="ghost" disabled>
+              正在取消
             </Button>
           ) : onDismiss ? (
             <button className="icon-btn icon-btn-sm" onClick={onDismiss} aria-label="关闭">

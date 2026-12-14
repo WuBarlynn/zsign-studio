@@ -8,6 +8,7 @@ import type {
   IosDevice,
   IpaInfo,
   JobEvent,
+  JobLogLine,
   JobState,
   PairingImportPreview,
   PairingRecordFile,
@@ -91,6 +92,8 @@ export interface StudioApi {
   }
   jobs: {
     get(id: string): Promise<JobState | null>
+    active(): Promise<JobState | null>
+    logs(id: string): Promise<JobLogLine[]>
     onEvent(callback: (event: JobEvent) => void): () => void
   }
   dialog: {
