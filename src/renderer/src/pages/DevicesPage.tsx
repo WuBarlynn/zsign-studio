@@ -20,7 +20,7 @@ import { DeviceGlyph } from '../components/DeviceGlyph'
 import { DropZone } from '../components/DropZone'
 import { JobProgress } from '../components/JobProgress'
 import { Modal } from '../components/Modal'
-import { formatBytes, formatDateTime } from '../lib/format'
+import { formatBytes, formatClock, formatDateTime, deviceChannelLabel } from '../lib/format'
 import {
   canBeginInstall,
   installSelectionPath,
@@ -36,15 +36,35 @@ function connectionIcon(connection: IosDevice['connection']): React.ReactNode {
   return <Link2 size={13} />
 }
 
+function channelSummary(device: IosDevice): {
+  label: string
+  icon: React.ReactNode
+  variant: 'success' | 'info' | 'outline'
+} {
+  const channels =
+    device.channels && device.channels.length > 0 ? device.channels : [device.connection]
+  const usb = channels.includes('USB')
+  const wifi = channels.includes('Network')
+  if (usb) {
+    return { label: deviceChannelLabel(device), icon: <Usb size={13} />, variant: 'success' }
+  }
+  if (wifi) {
+    return { label: deviceChannelLabel(device), icon: <Wifi size={13} />, variant: 'info' }
+  }
+  return { label: '未知连接', icon: connectionIcon('unknown'), variant: 'outline' }
+}
+
 export function DevicesPage(): React.JSX.Element {
   const {
     devices,
     devicesError,
+    devicesScannedAt,
+    devicesStale,
+    devicesChannelOk,
     loading,
     refreshDevices,
     refreshPairing,
     pairing,
-    env,
     setRoute,
     activeJob,
     jobLogs,
@@ -75,7 +95,8 @@ export function DevicesPage(): React.JSX.Element {
       )
   )
 
-  const usbmuxStatus = env?.items.find((item) => item.key === 'usbmux')
+  const usbmuxDown = devicesChannelOk === false
+  const initialScan = loading.devices && devicesScannedAt === null
   const installJob =
     activeJob && activeJob.kind === 'install' && activeJob.jobId === installJobId ? activeJob : null
   const inlineJob =
@@ -257,7 +278,7 @@ export function DevicesPage(): React.JSX.Element {
             <Button
               variant="subtle"
               icon={<RefreshCw size={16} className={loading.devices ? 'spin' : ''} />}
-              onClick={() => void refreshDevices()}
+              onClick={() => void refreshDevices(false, true)}
               loading={loading.devices}
             >
               刷新
@@ -266,13 +287,17 @@ export function DevicesPage(): React.JSX.Element {
         }
       />
 
-      {usbmuxStatus && !usbmuxStatus.ok ? (
+      {usbmuxDown ? (
         <div className="banner banner-danger">
           <AlertTriangle size={18} />
           <div>
             <div className="banner-title">设备通道不可用</div>
-            <div className="banner-text">{usbmuxStatus.detail}</div>
-            {usbmuxStatus.hint ? <div className="banner-hint">{usbmuxStatus.hint}</div> : null}
+            <div className="banner-text">
+              {devicesError ?? '无法通过 USB / Wi-Fi 获取设备列表。'}
+            </div>
+            <div className="banner-hint">
+              请确认已安装 Apple 移动设备支持；macOS 自带 usbmuxd，可尝试重新插拔数据线。
+            </div>
           </div>
           <Button size="sm" variant="subtle" onClick={() => setRoute('settings')}>
             查看诊断
@@ -282,8 +307,23 @@ export function DevicesPage(): React.JSX.Element {
         <div className="banner banner-warn">
           <AlertTriangle size={18} />
           <div>
-            <div className="banner-title">无法读取设备列表</div>
+            <div className="banner-title">设备列表可能不完整</div>
             <div className="banner-text">{devicesError}</div>
+            {devicesStale ? (
+              <div className="banner-hint">
+                以下为上次成功扫描的结果（{formatClock(devicesScannedAt)}），连接状态可能已变化。
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : devicesStale ? (
+        <div className="banner banner-warn">
+          <AlertTriangle size={18} />
+          <div>
+            <div className="banner-title">显示的是上次扫描结果</div>
+            <div className="banner-text">
+              最近一次刷新失败，列表更新于 {formatClock(devicesScannedAt)}。
+            </div>
           </div>
         </div>
       ) : null}
@@ -300,12 +340,30 @@ export function DevicesPage(): React.JSX.Element {
       {devices.length === 0 ? (
         <div className="card">
           <EmptyState
-            icon={<Smartphone size={34} />}
-            title="还没有发现设备"
-            description="用数据线连接 iPhone / iPad 并解锁，或在设备上开启 Wi-Fi 同步，让设备与电脑处于同一局域网。"
+            icon={initialScan ? <Spinner /> : <Smartphone size={34} />}
+            title={
+              initialScan
+                ? '正在扫描设备'
+                : usbmuxDown
+                  ? '设备通道不可用'
+                  : '还没有发现设备'
+            }
+            description={
+              initialScan
+                ? '正在通过 USB 与 Bonjour 查找设备，这通常只需要几秒。'
+                : usbmuxDown
+                  ? (devicesError ??
+                    '无法通过 USB / Wi-Fi 获取设备列表，请检查设备驱动或到设置页查看诊断。')
+                  : `上次扫描于 ${formatClock(devicesScannedAt)}。用数据线连接 iPhone / iPad 并解锁，或在设备上开启 Wi-Fi 同步，让设备与电脑处于同一局域网。`
+            }
             actions={
               <>
-                <Button variant="primary" icon={<RefreshCw size={16} />} onClick={() => void refreshDevices()} loading={loading.devices}>
+                <Button
+                  variant="primary"
+                  icon={<RefreshCw size={16} />}
+                  onClick={() => void refreshDevices(false, true)}
+                  loading={loading.devices}
+                >
                   重新扫描
                 </Button>
                 <Button variant="ghost" icon={<KeyRound size={16} />} onClick={() => setRoute('pairing')}>
@@ -314,29 +372,31 @@ export function DevicesPage(): React.JSX.Element {
               </>
             }
           />
-          <div className="device-steps">
-            <div className="device-step">
-              <span className="device-step-num">1</span>
-              <div>
-                <div className="device-step-title">USB 连接并信任</div>
-                <div className="device-step-text">插入数据线，在设备上点击“信任此电脑”。</div>
+          {!initialScan && !usbmuxDown ? (
+            <div className="device-steps">
+              <div className="device-step">
+                <span className="device-step-num">1</span>
+                <div>
+                  <div className="device-step-title">USB 连接并信任</div>
+                  <div className="device-step-text">插入数据线，在设备上点击“信任此电脑”。</div>
+                </div>
+              </div>
+              <div className="device-step">
+                <span className="device-step-num">2</span>
+                <div>
+                  <div className="device-step-title">配对设备</div>
+                  <div className="device-step-text">在设备卡片上点击“配对”，配对文件会自动保存。</div>
+                </div>
+              </div>
+              <div className="device-step">
+                <span className="device-step-num">3</span>
+                <div>
+                  <div className="device-step-title">开启无线安装</div>
+                  <div className="device-step-text">点击“开启无线”后拔掉数据线，即可通过 Wi-Fi 安装。</div>
+                </div>
               </div>
             </div>
-            <div className="device-step">
-              <span className="device-step-num">2</span>
-              <div>
-                <div className="device-step-title">配对设备</div>
-                <div className="device-step-text">在设备卡片上点击“配对”，配对文件会自动保存。</div>
-              </div>
-            </div>
-            <div className="device-step">
-              <span className="device-step-num">3</span>
-              <div>
-                <div className="device-step-title">开启无线安装</div>
-                <div className="device-step-text">点击“开启无线”后拔掉数据线，即可通过 Wi-Fi 安装。</div>
-              </div>
-            </div>
-          </div>
+          ) : null}
         </div>
       ) : (
         <>
@@ -344,6 +404,7 @@ export function DevicesPage(): React.JSX.Element {
             {devices.map((device) => {
               const record = pairingByUdid.get(device.udid.toLowerCase())
               const remoteRecord = remotePairingByUdid.get(device.udid.toLowerCase())
+              const channel = channelSummary(device)
               return (
                 <section key={device.udid} className="card device-card">
                   <div className="device-card-head">
@@ -357,8 +418,8 @@ export function DevicesPage(): React.JSX.Element {
                         </p>
                       </div>
                     </div>
-                    <Badge variant={device.connection === 'Network' ? 'info' : device.connection === 'USB' ? 'success' : 'outline'} icon={connectionIcon(device.connection)}>
-                      {device.connection === 'Network' ? 'Wi-Fi' : device.connection === 'USB' ? 'USB' : '未知连接'}
+                    <Badge variant={channel.variant} icon={channel.icon}>
+                      {channel.label}
                     </Badge>
                   </div>
 
@@ -369,6 +430,7 @@ export function DevicesPage(): React.JSX.Element {
                   </div>
 
                   <div className="device-badges">
+                    <span className="muted-small">最后发现 {formatClock(device.lastSeenAt)}</span>
                     {record ? (
                       <Badge variant={record.backedUp ? 'success' : 'outline'} icon={<ShieldCheck size={13} />}>
                         {record.backedUp ? '配对文件已保存' : '已配对'}

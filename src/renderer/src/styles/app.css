@@ -2756,6 +2756,12 @@ body {
   flex-direction: column;
 }
 
+.settings-inline-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .env-item {
   display: flex;
   gap: 9px;

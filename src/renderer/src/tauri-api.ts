@@ -82,7 +82,7 @@ const api: StudioApi = {
     reveal: (path) => invoke<void>('pairing_reveal', { path })
   },
   devices: {
-    list: () => invoke<DeviceListResult>('devices_list'),
+    list: (full) => invoke<DeviceListResult>('devices_list', { full: full ?? null }),
     pair: (udid, connection) =>
       invoke<JobState>('devices_pair', { udid, connection: connection ?? null }),
     enableWifi: (udid, connection) =>

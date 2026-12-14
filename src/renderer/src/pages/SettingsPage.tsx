@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  Smartphone,
   Sun,
   Terminal,
   XCircle
@@ -19,6 +20,7 @@ import { useStudio } from '../state/StudioContext'
 import { PageHeader } from '../components/Layout'
 import { Badge, Button, Field, Segmented, Switch } from '../components/ui'
 import { CopyButton } from '../components/CopyButton'
+import { formatClock } from '../lib/format'
 
 export function SettingsPage(): React.JSX.Element {
   const {
@@ -28,10 +30,42 @@ export function SettingsPage(): React.JSX.Element {
     loading,
     updateSettings,
     refreshEnv,
+    devices,
+    devicesError,
+    devicesScannedAt,
+    devicesStale,
+    devicesChannelOk,
+    pairing,
+    refreshDevices,
     pushToast
   } = useStudio()
 
   const theme = settings?.theme ?? 'dark'
+
+  useEffect(() => {
+    if (!env && !loading.env) void refreshEnv()
+  }, [env, loading.env, refreshEnv])
+
+  const pairedUdids = new Set(pairing.map((record) => record.udid.toLowerCase()))
+  const verifiedDevices = devices.filter((device) => pairedUdids.has(device.udid.toLowerCase()))
+  const usbCount = devices.filter((device) => device.channels.includes('USB')).length
+  const wifiCount = devices.filter((device) => device.channels.includes('Network')).length
+  const classicCount = pairing.filter((record) => record.kind === 'classic').length
+  const remoteCount = pairing.filter((record) => record.kind === 'remote').length
+  const channelDetail =
+    devicesChannelOk === null
+      ? '尚未完成首次扫描'
+      : devicesChannelOk
+        ? devicesError
+          ? `USB / Wi-Fi 通道异常：${devicesError}`
+          : 'usbmuxd 运行正常'
+        : (devicesError ?? 'usbmuxd 不可用')
+  const discoveryDetail =
+    devices.length > 0
+      ? `${devices.length} 台（USB ${usbCount} · Wi-Fi ${wifiCount}）· 最近扫描 ${formatClock(devicesScannedAt)}`
+      : devicesScannedAt
+        ? `暂未发现设备 · 最近扫描 ${formatClock(devicesScannedAt)}`
+        : '正在扫描…'
 
   const chooseOutputDir = async (): Promise<void> => {
     const dir = await window.studio.dialog.pickDirectory()
@@ -249,6 +283,111 @@ export function SettingsPage(): React.JSX.Element {
             ) : (
               <div className="env-loading">正在检测环境…</div>
             )}
+          </section>
+
+          <section className="card settings-card">
+            <div className="settings-head">
+              <div>
+                <h2>设备与配对</h2>
+                <p>与设备页共用同一次归一化扫描结果。</p>
+              </div>
+              <span className="settings-icon settings-icon-green">
+                <Smartphone size={18} />
+              </span>
+            </div>
+            <div className="env-list">
+              <div className="env-item">
+                <span
+                  className={
+                    devicesChannelOk === false ? 'env-status env-bad' : 'env-status env-ok'
+                  }
+                >
+                  {devicesChannelOk === false ? <XCircle size={17} /> : <CheckCircle2 size={17} />}
+                </span>
+                <div className="env-copy">
+                  <div className="env-label-row">
+                    <span className="env-label">USB / Wi-Fi 通道</span>
+                    <Badge variant={devicesChannelOk === false ? 'danger' : 'success'}>
+                      {devicesChannelOk === false ? '不可用' : '正常'}
+                    </Badge>
+                  </div>
+                  <div className="env-detail mono">{channelDetail}</div>
+                </div>
+              </div>
+              <div className="env-item">
+                <span className={devices.length > 0 ? 'env-status env-ok' : 'env-status env-bad'}>
+                  {devices.length > 0 ? <CheckCircle2 size={17} /> : <Info size={17} />}
+                </span>
+                <div className="env-copy">
+                  <div className="env-label-row">
+                    <span className="env-label">发现设备</span>
+                    <Badge variant={devices.length > 0 ? 'success' : 'outline'}>
+                      {devices.length} 台
+                    </Badge>
+                  </div>
+                  <div className="env-detail mono">{discoveryDetail}</div>
+                  {devicesStale ? (
+                    <div className="env-hint env-hint-warn">
+                      <AlertTriangle size={13} />
+                      最近一次刷新失败，以上为上次成功扫描的结果。
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+              <div className="env-item">
+                <span className={pairing.length > 0 ? 'env-status env-ok' : 'env-status env-bad'}>
+                  {pairing.length > 0 ? <CheckCircle2 size={17} /> : <Info size={17} />}
+                </span>
+                <div className="env-copy">
+                  <div className="env-label-row">
+                    <span className="env-label">配对记录</span>
+                    <Badge variant={pairing.length > 0 ? 'success' : 'outline'}>
+                      {pairing.length} 条
+                    </Badge>
+                  </div>
+                  <div className="env-detail mono">
+                    {pairing.length > 0
+                      ? `本机记录 ${classicCount} · iOS 26 记录 ${remoteCount}`
+                      : '尚未导入或保存配对文件'}
+                  </div>
+                </div>
+              </div>
+              <div className="env-item">
+                <span
+                  className={verifiedDevices.length > 0 ? 'env-status env-ok' : 'env-status env-bad'}
+                >
+                  {verifiedDevices.length > 0 ? (
+                    <CheckCircle2 size={17} />
+                  ) : (
+                    <Info size={17} />
+                  )}
+                </span>
+                <div className="env-copy">
+                  <div className="env-label-row">
+                    <span className="env-label">通道已验证</span>
+                    <Badge variant={verifiedDevices.length > 0 ? 'success' : 'outline'}>
+                      {verifiedDevices.length} 台
+                    </Badge>
+                  </div>
+                  <div className="env-detail mono">
+                    {verifiedDevices.length > 0
+                      ? '这些设备当前在线且已有配对记录'
+                      : '在线设备有配对记录后，可确认 USB / Wi-Fi 通道可用'}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="settings-inline-actions">
+              <Button
+                size="sm"
+                variant="subtle"
+                icon={<RefreshCw size={14} className={loading.devices ? 'spin' : ''} />}
+                onClick={() => void refreshDevices(false, true)}
+                loading={loading.devices}
+              >
+                重新扫描设备
+              </Button>
+            </div>
           </section>
         </div>
 

@@ -10,6 +10,13 @@ export interface IosDevice {
   connection: DeviceConnection
   modelName: string
   icloudLocked?: boolean
+  /** Every channel the same UDID was seen on; USB first. */
+  channels: DeviceConnection[]
+  /** usbmux, usbmux-simple or bonjour. */
+  sources: string[]
+  lastSeenAt: number
+  /** Only the UDID is known, metadata is unavailable. */
+  provisional: boolean
 }
 
 export interface IpaInfo {
@@ -175,6 +182,8 @@ export interface JobResult {
   }
   udid?: string
   transport?: string
+  /** WiFi readback result; false means the setting was not confirmed. */
+  wifiConfirmed?: boolean
 }
 
 export type JobKind = 'sign' | 'install' | 'pair' | 'wifi'

@@ -32,7 +32,12 @@ export interface PickFileOptions {
 
 export interface DeviceListResult {
   devices: IosDevice[]
-  error?: string
+  error?: string | null
+  /** usbmux answered; an empty list means no device is connected. */
+  channelOk?: boolean
+  /** The scan also probed Bonjour for network devices. */
+  bonjourProbed?: boolean
+  scannedAt?: number
 }
 
 export interface StudioApi {
@@ -80,7 +85,7 @@ export interface StudioApi {
     reveal(path: string): Promise<void>
   }
   devices: {
-    list(): Promise<DeviceListResult>
+    list(full?: boolean): Promise<DeviceListResult>
     pair(udid: string, connection?: DeviceConnection): Promise<JobState>
     enableWifi(udid: string, connection?: DeviceConnection): Promise<JobState>
     install(request: InstallRequest): Promise<JobState>

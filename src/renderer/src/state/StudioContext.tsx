@@ -32,6 +32,12 @@ import {
   type SignDraft
 } from '../lib/sign-draft'
 import { isJobBusy } from '../lib/job-status'
+import {
+  DEVICE_BURST_WINDOW,
+  baseDevicePollDelay,
+  devicePollDelay,
+  type DevicePollPage
+} from '../lib/device-poll'
 
 export type Route = 'sign' | 'devices' | 'certs' | 'pairing' | 'settings'
 
@@ -64,6 +70,12 @@ interface StudioContextValue {
   pairing: PairingRecordFile[]
   devices: IosDevice[]
   devicesError?: string
+  /** Last successful scan time, shared by the device page and settings. */
+  devicesScannedAt: number | null
+  /** The last scan failed, so the list above may be out of date. */
+  devicesStale: boolean
+  /** null until the first scan; false means the usbmux channel itself failed. */
+  devicesChannelOk: boolean | null
   loading: {
     boot: boolean
     certs: boolean
@@ -89,7 +101,7 @@ interface StudioContextValue {
   jobSourceName: string | null
   refreshCerts: () => Promise<void>
   refreshPairing: () => Promise<void>
-  refreshDevices: (silent?: boolean) => Promise<void>
+  refreshDevices: (silent?: boolean, full?: boolean) => Promise<void>
   refreshEnv: () => Promise<void>
   updateSettings: (patch: Partial<StudioSettings>) => Promise<void>
   activeJob: JobState | null
@@ -110,7 +122,6 @@ interface StudioContextValue {
 const StudioContext = createContext<StudioContextValue | null>(null)
 
 const MAX_JOB_LOG_LINES = 1500
-const DEVICE_POLL_INTERVAL = 4500
 
 function isJobTerminal(status: JobStatus): boolean {
   return status === 'success' || status === 'failed' || status === 'canceled'
@@ -128,6 +139,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const [pairing, setPairing] = useState<PairingRecordFile[]>([])
   const [devices, setDevices] = useState<IosDevice[]>([])
   const [devicesError, setDevicesError] = useState<string | undefined>()
+  const [devicesScannedAt, setDevicesScannedAt] = useState<number | null>(null)
+  const [devicesStale, setDevicesStale] = useState(false)
+  const [devicesChannelOk, setDevicesChannelOk] = useState<boolean | null>(null)
   const [route, setRoute] = useState<Route>('sign')
   const [selectedIpa, setSelectedIpa] = useState<IpaInfo | null>(null)
   const [outputPath, setOutputPathState] = useState('')
@@ -152,6 +166,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const activeJobRef = useRef<JobState | null>(null)
   const handledJobs = useRef<Set<string>>(new Set())
   const deviceRequestInFlight = useRef(false)
+  const devicesRef = useRef<IosDevice[]>([])
+  const deviceFailures = useRef(0)
+  const deviceFastUntil = useRef(0)
   const bootedRef = useRef(false)
   const selectedIpaRef = useRef<IpaInfo | null>(null)
   const signDraftRef = useRef<SignDraft>(signDraft)
@@ -231,21 +248,39 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     }
   }, [pushToast, setLoadingKey])
 
-  const refreshDevices = useCallback(async (silent = false): Promise<void> => {
-    if (deviceRequestInFlight.current) return
-    deviceRequestInFlight.current = true
-    if (!silent) setLoadingKey('devices', true)
-    try {
-      const result = await window.studio.devices.list()
-      setDevices(result.devices)
-      setDevicesError(result.error)
-    } catch (err) {
-      setDevicesError(errorMessage(err))
-    } finally {
-      deviceRequestInFlight.current = false
-      if (!silent) setLoadingKey('devices', false)
-    }
-  }, [setLoadingKey])
+  const refreshDevices = useCallback(
+    async (silent = false, full = false): Promise<void> => {
+      if (deviceRequestInFlight.current) return
+      deviceRequestInFlight.current = true
+      if (!silent) setLoadingKey('devices', true)
+      try {
+        const result = await window.studio.devices.list(full)
+        const error = result.error ?? undefined
+        const beforeIds = new Set(devicesRef.current.map((device) => device.udid.toLowerCase()))
+        const afterIds = new Set(result.devices.map((device) => device.udid.toLowerCase()))
+        devicesRef.current = result.devices
+        setDevices(result.devices)
+        setDevicesError(error)
+        setDevicesChannelOk(result.channelOk ?? !error)
+        setDevicesScannedAt(result.scannedAt ?? Date.now())
+        setDevicesStale(Boolean(error) && result.devices.length > 0)
+        deviceFailures.current = error ? deviceFailures.current + 1 : 0
+        // A device that vanished may reappear on another channel; poll faster for a while.
+        if ([...beforeIds].some((udid) => !afterIds.has(udid))) {
+          deviceFastUntil.current = Date.now() + DEVICE_BURST_WINDOW
+        }
+      } catch (err) {
+        setDevicesError(errorMessage(err))
+        setDevicesChannelOk(false)
+        setDevicesStale(devicesRef.current.length > 0)
+        deviceFailures.current += 1
+      } finally {
+        deviceRequestInFlight.current = false
+        if (!silent) setLoadingKey('devices', false)
+      }
+    },
+    [setLoadingKey]
+  )
 
   const refreshEnv = useCallback(async (): Promise<void> => {
     setLoadingKey('env', true)
@@ -501,7 +536,15 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
               )
             }
           } else if (state.kind === 'wifi') {
-            pushToast('success', '无线连接已开启', '断开数据线后可通过 Wi-Fi 安装')
+            if (state.result?.wifiConfirmed === false) {
+              pushToast(
+                'warning',
+                '无线设置尚未确认',
+                '设置已提交，但设备未回读确认。请拔掉数据线后刷新设备列表验证。'
+              )
+            } else {
+              pushToast('success', '无线连接已开启', '断开数据线后可通过 Wi-Fi 安装')
+            }
           }
         }
 
@@ -551,25 +594,57 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
       void refreshCerts()
       void refreshPairing()
       void refreshDevices(true)
-      void refreshEnv()
     })()
-  }, [pushToast, refreshCerts, refreshDevices, refreshEnv, refreshPairing, setLoadingKey])
+  }, [pushToast, refreshCerts, refreshDevices, refreshPairing, setLoadingKey])
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    let disposed = false
+    let timer: number | undefined
+    const page: DevicePollPage =
+      route === 'devices' || route === 'pairing' || route === 'sign' ? route : 'other'
+    const nextDelay = (): number =>
+      devicePollDelay({
+        page,
+        installAfter: signDraft.installAfter,
+        failures: deviceFailures.current,
+        fastUntil: deviceFastUntil.current,
+        now: Date.now()
+      })
+    const schedule = (delay: number): void => {
+      if (disposed) return
+      timer = window.setTimeout(() => void tick(), delay)
+    }
+    const tick = async (): Promise<void> => {
+      if (disposed) return
+      if (document.hidden || isJobBusy(activeJobRef.current?.status)) {
+        schedule(Math.max(baseDevicePollDelay(page, signDraft.installAfter), 2000))
+        return
+      }
+      await refreshDevices(true)
+      if (!disposed) schedule(nextDelay())
+    }
+    schedule(baseDevicePollDelay(page, signDraft.installAfter))
+    return () => {
+      disposed = true
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [refreshDevices, route, signDraft.installAfter])
+
+  useEffect(() => {
+    const refreshNow = (): void => {
       if (document.hidden) return
-      if (isJobBusy(activeJobRef.current?.status)) return
-      void refreshDevices(true)
-    }, DEVICE_POLL_INTERVAL)
-    return () => window.clearInterval(timer)
-  }, [refreshDevices])
-
-  useEffect(() => {
-    const onFocus = (): void => {
+      deviceFastUntil.current = Date.now() + DEVICE_BURST_WINDOW
       void refreshDevices(true)
     }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
+    const onVisibility = (): void => {
+      if (!document.hidden) refreshNow()
+    }
+    window.addEventListener('focus', refreshNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', refreshNow)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [refreshDevices])
 
   const activeCert = useMemo(() => {
@@ -599,6 +674,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     pairing,
     devices,
     devicesError,
+    devicesScannedAt,
+    devicesStale,
+    devicesChannelOk,
     loading,
     route,
     setRoute,

@@ -25,7 +25,7 @@ import { JobProgress } from '../components/JobProgress'
 import { CopyButton } from '../components/CopyButton'
 import { Modal } from '../components/Modal'
 import {
-  connectionLabel,
+  deviceChannelLabel,
   expiryLabel,
   expiryTone,
   formatBytes,
@@ -495,7 +495,7 @@ export function SignPage(): React.JSX.Element {
                       <span className="quick-device-dot" />
                       <span className="quick-device-name">{device.name}</span>
                       <span className="quick-device-meta">
-                        iOS {device.productVersion || '—'} · {connectionLabel(device.connection)}
+                        iOS {device.productVersion || '—'} · {deviceChannelLabel(device)}
                       </span>
                     </div>
                   ))
@@ -503,7 +503,7 @@ export function SignPage(): React.JSX.Element {
                   <div className="quick-meta">{devicesError ? '设备通道不可用' : '未检测到设备'}</div>
                 )}
                 <div className="quick-actions">
-                  <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} onClick={() => void refreshDevices()} loading={loading.devices}>
+                  <Button size="sm" variant="ghost" icon={<RefreshCw size={14} />} onClick={() => void refreshDevices(false, true)} loading={loading.devices}>
                     刷新
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setRoute('devices')}>
@@ -900,7 +900,7 @@ export function SignPage(): React.JSX.Element {
                 <h2>安装目标</h2>
                 <p>签名完成后直接安装到设备</p>
               </div>
-              <button className="icon-btn" onClick={() => void refreshDevices()} aria-label="刷新设备">
+              <button className="icon-btn" onClick={() => void refreshDevices(false, true)} aria-label="刷新设备">
                 <RefreshCw size={15} className={loading.devices ? 'spin' : ''} />
               </button>
             </div>
@@ -921,7 +921,7 @@ export function SignPage(): React.JSX.Element {
                   description={devicesError ?? '用数据线连接设备，或确保设备与电脑在同一 Wi-Fi。'}
                   actions={
                     <>
-                      <Button size="sm" variant="subtle" onClick={() => void refreshDevices()}>
+                      <Button size="sm" variant="subtle" onClick={() => void refreshDevices(false, true)}>
                         刷新
                       </Button>
                       <Button size="sm" variant="ghost" onClick={() => setRoute('devices')}>
@@ -944,8 +944,16 @@ export function SignPage(): React.JSX.Element {
                         {device.modelName} · iOS {device.productVersion || '—'}
                       </span>
                     </span>
-                    <Badge variant={device.connection === 'Network' ? 'info' : 'outline'}>
-                      {connectionLabel(device.connection)}
+                    <Badge
+                      variant={
+                        device.channels?.includes('USB')
+                          ? 'success'
+                          : device.connection === 'Network'
+                            ? 'info'
+                            : 'outline'
+                      }
+                    >
+                      {deviceChannelLabel(device)}
                     </Badge>
                   </button>
                 ))

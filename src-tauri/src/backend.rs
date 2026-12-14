@@ -22,6 +22,22 @@ pub struct IosDevice {
     pub build_version: String,
     pub connection: String,
     pub model_name: String,
+    pub channels: Vec<String>,
+    pub sources: Vec<String>,
+    pub last_seen_at: u64,
+    pub provisional: bool,
+}
+
+/// One shared discovery result for the device page, settings and environment check.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceScan {
+    pub devices: Vec<IosDevice>,
+    /// usbmux answered, so a missing device means "not connected", not "tool broken".
+    pub channel_ok: bool,
+    pub error: Option<String>,
+    pub bonjour_probed: bool,
+    pub scanned_at: u64,
 }
 
 pub fn run_backend(
@@ -131,6 +147,7 @@ fn map_device(raw: &Value) -> Option<IosDevice> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let connection = normalize_connection(raw.get("ConnectionType"));
     Some(IosDevice {
         udid: udid.to_string(),
         name: raw
@@ -155,8 +172,12 @@ fn map_device(raw: &Value) -> Option<IosDevice> {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string(),
-        connection: normalize_connection(raw.get("ConnectionType")),
+        connection: connection.clone(),
         model_name: device_marketing_name(&product_type),
+        channels: vec![connection],
+        sources: vec!["usbmux".to_string()],
+        last_seen_at: now_ms(),
+        provisional: false,
     })
 }
 
@@ -244,6 +265,10 @@ fn map_bonjour_device(raw: &Value) -> Option<IosDevice> {
             .to_string(),
         connection: "Network".to_string(),
         model_name: device_marketing_name(&product_type),
+        channels: vec!["Network".to_string()],
+        sources: vec!["bonjour".to_string()],
+        last_seen_at: now_ms(),
+        provisional: false,
     })
 }
 
@@ -267,9 +292,122 @@ fn list_bonjour_devices(app: &AppHandle) -> Vec<IosDevice> {
     }
 }
 
-pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn normalize_udid(value: &str) -> String {
+    value.trim().to_ascii_lowercase()
+}
+
+fn connection_rank(connection: &str) -> u8 {
+    match connection {
+        "USB" => 0,
+        "Network" => 1,
+        _ => 2,
+    }
+}
+
+fn push_label(list: &mut Vec<String>, value: &str) {
+    if value.is_empty() || value == "unknown" {
+        return;
+    }
+    if !list.iter().any(|item| item.eq_ignore_ascii_case(value)) {
+        list.push(value.to_string());
+    }
+}
+
+fn merge_device(target: &mut IosDevice, incoming: IosDevice) {
+    for channel in incoming
+        .channels
+        .iter()
+        .chain(std::iter::once(&incoming.connection))
+    {
+        push_label(&mut target.channels, channel);
+    }
+    for source in &incoming.sources {
+        push_label(&mut target.sources, source);
+    }
+    if target.name == "iOS 设备" && incoming.name != "iOS 设备" {
+        target.name = incoming.name;
+    }
+    if target.device_class.is_empty() {
+        target.device_class = incoming.device_class;
+    }
+    if target.product_type.is_empty() {
+        target.product_type = incoming.product_type;
+    }
+    if target.product_version.is_empty() {
+        target.product_version = incoming.product_version;
+    }
+    if target.build_version.is_empty() {
+        target.build_version = incoming.build_version;
+    }
+    if target.model_name == "iOS 设备" && incoming.model_name != "iOS 设备" {
+        target.model_name = incoming.model_name;
+    }
+    if target.provisional && !incoming.provisional {
+        target.provisional = false;
+    }
+    target.last_seen_at = target.last_seen_at.max(incoming.last_seen_at);
+}
+
+fn push_device(devices: &mut Vec<IosDevice>, device: IosDevice) {
+    let key = normalize_udid(&device.udid);
+    if let Some(existing) = devices
+        .iter_mut()
+        .find(|item| normalize_udid(&item.udid) == key)
+    {
+        merge_device(existing, device);
+    } else {
+        devices.push(device);
+    }
+}
+
+fn finalize_devices(devices: &mut Vec<IosDevice>) {
+    for device in devices.iter_mut() {
+        device.channels.sort_by_key(|channel| connection_rank(channel));
+        device.channels.dedup();
+        device.connection = device
+            .channels
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "unknown".to_string());
+        device.sources.sort();
+        device.sources.dedup();
+    }
+    devices.sort_by(|left, right| {
+        connection_rank(&left.connection)
+            .cmp(&connection_rank(&right.connection))
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| normalize_udid(&left.udid).cmp(&normalize_udid(&right.udid)))
+    });
+}
+
+fn provisional_device(udid: &str) -> IosDevice {
+    IosDevice {
+        udid: udid.trim().to_string(),
+        name: "iOS 设备".to_string(),
+        device_class: "iPhone".to_string(),
+        product_type: String::new(),
+        product_version: String::new(),
+        build_version: String::new(),
+        connection: "unknown".to_string(),
+        model_name: "iOS 设备".to_string(),
+        channels: Vec::new(),
+        sources: vec!["usbmux-simple".to_string()],
+        last_seen_at: now_ms(),
+        provisional: true,
+    }
+}
+
+fn scan_devices(app: &AppHandle, full: bool) -> DeviceScan {
     let mut devices: Vec<IosDevice> = Vec::new();
     let mut usbmux_error: Option<String> = None;
+    let mut channel_ok = false;
 
     match run_backend(
         app,
@@ -280,7 +418,12 @@ pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
         },
     ) {
         Ok(result) if result.code == 0 => match parse_device_list(&result.stdout) {
-            Ok(list) => devices.extend(list),
+            Ok(list) => {
+                channel_ok = true;
+                for device in list {
+                    push_device(&mut devices, device);
+                }
+            }
             Err(err) => usbmux_error = Some(err),
         },
         Ok(result) => {
@@ -301,7 +444,9 @@ pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
         Err(err) => usbmux_error = Some(err),
     }
 
-    if devices.is_empty() {
+    // The simple list only carries UDIDs; use it to keep devices visible when
+    // the full listing cannot be parsed.
+    if !channel_ok {
         if let Ok(simple) = run_backend(
             app,
             &[
@@ -317,16 +462,10 @@ pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
             if simple.code == 0 {
                 if let Ok(parsed) = serde_json::from_str::<Value>(simple.stdout.trim()) {
                     if let Some(items) = parsed.as_array() {
-                        devices.extend(items.iter().filter_map(Value::as_str).map(|udid| IosDevice {
-                            udid: udid.to_string(),
-                            name: "iOS 设备".to_string(),
-                            device_class: "iPhone".to_string(),
-                            product_type: String::new(),
-                            product_version: String::new(),
-                            build_version: String::new(),
-                            connection: "unknown".to_string(),
-                            model_name: "iOS 设备".to_string(),
-                        }));
+                        channel_ok = true;
+                        for udid in items.iter().filter_map(Value::as_str) {
+                            push_device(&mut devices, provisional_device(udid));
+                        }
                     }
                 }
             }
@@ -335,40 +474,80 @@ pub fn list_devices(app: &AppHandle) -> Result<Vec<IosDevice>, String> {
 
     let has_network_device = devices
         .iter()
-        .any(|device| device.connection == "Network");
-    if !has_network_device {
+        .any(|device| device.channels.iter().any(|channel| channel == "Network"));
+    // Bonjour cannot see USB devices but can add a second network device that
+    // usbmux missed; a manual full refresh pays that cost on purpose.
+    let probe_bonjour = full || !has_network_device;
+    if probe_bonjour {
         for device in list_bonjour_devices(app) {
-            if let Some(existing) = devices
-                .iter_mut()
-                .find(|item| item.udid.eq_ignore_ascii_case(&device.udid))
-            {
-                if existing.connection == "unknown" {
-                    *existing = device;
-                }
-            } else {
-                devices.push(device);
-            }
+            push_device(&mut devices, device);
         }
     }
 
-    fn connection_rank(connection: &str) -> u8 {
-        match connection {
-            "USB" => 0,
-            "Network" => 1,
-            _ => 2,
-        }
+    finalize_devices(&mut devices);
+    DeviceScan {
+        devices,
+        channel_ok,
+        error: if channel_ok { None } else { usbmux_error },
+        bonjour_probed: probe_bonjour,
+        scanned_at: now_ms(),
     }
-    devices.sort_by_key(|device| connection_rank(&device.connection));
+}
 
-    if !devices.is_empty() {
-        return Ok(devices);
-    }
-    if let Some(error) = usbmux_error {
-        if !error.trim().is_empty() {
-            return Err(error);
+struct ScanCacheEntry {
+    at: std::time::Instant,
+    full: bool,
+    scan: DeviceScan,
+}
+
+const SCAN_CACHE_TTL: Duration = Duration::from_secs(2);
+
+fn scan_cache() -> &'static std::sync::Mutex<Option<ScanCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<ScanCacheEntry>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn scan_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn cached_scan(full: bool) -> Option<DeviceScan> {
+    let guard = lock_or_recover(scan_cache());
+    guard.as_ref().and_then(|entry| {
+        if entry.at.elapsed() < SCAN_CACHE_TTL && (entry.full || !full) {
+            Some(entry.scan.clone())
+        } else {
+            None
         }
+    })
+}
+
+/// Device discovery shared by the device page and the environment check.
+/// `full` also probes Bonjour even when a network device is already known.
+pub fn list_devices(app: &AppHandle, full: bool) -> DeviceScan {
+    if let Some(scan) = cached_scan(full) {
+        return scan;
     }
-    Ok(Vec::new())
+    let _guard = lock_or_recover(scan_lock());
+    // Another caller may have completed a scan while this one waited.
+    if let Some(scan) = cached_scan(full) {
+        return scan;
+    }
+    let scan = scan_devices(app, full);
+    *lock_or_recover(scan_cache()) = Some(ScanCacheEntry {
+        at: std::time::Instant::now(),
+        full,
+        scan: scan.clone(),
+    });
+    scan
 }
 
 /// Returns the UDID of the only connected device. Used when importing a
@@ -583,12 +762,30 @@ pub fn pair_device(
     Ok(())
 }
 
+fn parse_wifi_enabled(text: &str) -> Option<bool> {
+    serde_json::from_str::<Value>(text.trim())
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .get("EnableWifiConnections")
+                .and_then(Value::as_bool)
+        })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiOutcome {
+    Enabled,
+    AlreadyEnabled,
+    /// The setting command returned success but the device did not confirm it.
+    Unconfirmed,
+}
+
 pub fn enable_wifi_connections(
     app: &AppHandle,
     udid: &str,
     job: &Arc<Job>,
     connection: Option<&str>,
-) -> Result<(), String> {
+) -> Result<WifiOutcome, String> {
     if let Some(connection) = connection {
         if connection != "USB" {
             return Err("开启无线连接需要通过 USB 数据线连接设备。请插上数据线后重试。".to_string());
@@ -625,25 +822,20 @@ pub fn enable_wifi_connections(
     );
     if let Ok(result) = &current {
         if result.code == 0 {
-            if let Ok(parsed) = serde_json::from_str::<Value>(result.stdout.trim()) {
-                if let Some(enabled) = parsed
-                    .get("EnableWifiConnections")
-                    .and_then(Value::as_bool)
-                {
+            if let Some(enabled) = parse_wifi_enabled(&result.stdout) {
+                job.log(
+                    &format!(
+                        "当前无线连接状态：{}",
+                        if enabled { "已开启" } else { "未开启" }
+                    ),
+                    "system",
+                );
+                if enabled {
                     job.log(
-                        &format!(
-                            "当前无线连接状态：{}",
-                            if enabled { "已开启" } else { "未开启" }
-                        ),
+                        "无线连接本来就是开启状态，无需重复设置。请直接刷新设备列表。",
                         "system",
                     );
-                    if enabled {
-                        job.log(
-                            "无线连接本来就是开启状态，无需重复设置。请直接刷新设备列表。",
-                            "system",
-                        );
-                        return Ok(());
-                    }
+                    return Ok(WifiOutcome::AlreadyEnabled);
                 }
             }
         }
@@ -685,6 +877,8 @@ pub fn enable_wifi_connections(
         });
     }
 
+    // A command exit code of 0 only means the request was accepted; read the
+    // state back so "unknown" is never reported as a confirmed success.
     let verify = run_backend(
         app,
         &[
@@ -698,25 +892,49 @@ pub fn enable_wifi_connections(
             cancel: Some(job.cancel_flag()),
             on_line: Some(job_line_handler(job)),
         },
-    )?;
-    if verify.code == 0 {
-        let text = verify.stdout.trim();
-        job.log(&format!("无线连接状态：{text}"), "system");
-        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-            if parsed
-                .get("EnableWifiConnections")
-                .and_then(Value::as_bool)
-                == Some(false)
-            {
-                return Err("设备返回的无线连接状态仍为关闭，请重试。".to_string());
-            }
+    );
+    let verify = match verify {
+        Ok(verify) if verify.code == 0 => verify,
+        Ok(verify) => {
+            let message = tail_lines(
+                if verify.stderr.trim().is_empty() {
+                    &verify.stdout
+                } else {
+                    &verify.stderr
+                },
+                4,
+            );
+            job.log(
+                &format!(
+                    "无法回读无线连接状态：{}",
+                    if message.is_empty() {
+                        "设备未返回结果".to_string()
+                    } else {
+                        message
+                    }
+                ),
+                "system",
+            );
+            return Ok(WifiOutcome::Unconfirmed);
+        }
+        Err(err) => {
+            job.log(&format!("无法回读无线连接状态：{err}"), "system");
+            return Ok(WifiOutcome::Unconfirmed);
+        }
+    };
+    let text = verify.stdout.trim();
+    job.log(&format!("无线连接状态：{text}"), "system");
+    match parse_wifi_enabled(text) {
+        Some(true) => Ok(WifiOutcome::Enabled),
+        Some(false) => Err("设备返回的无线连接状态仍为关闭，请重试。".to_string()),
+        None => {
+            job.log(
+                "设备返回的内容无法识别，请拔掉数据线后刷新设备列表确认是否已通过 Wi-Fi 出现。",
+                "system",
+            );
+            Ok(WifiOutcome::Unconfirmed)
         }
     }
-    job.log(
-        "无线设置已更新。设备可能会短暂离线，请拔掉数据线后等待几秒再刷新设备列表。",
-        "system",
-    );
-    Ok(())
 }
 
 pub fn export_pair_record(
@@ -977,4 +1195,108 @@ fn device_marketing_name(product_type: &str) -> String {
         _ => product_type,
     };
     name.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn usb_device(udid: &str, name: &str) -> IosDevice {
+        IosDevice {
+            udid: udid.to_string(),
+            name: name.to_string(),
+            device_class: "iPhone".to_string(),
+            product_type: "iPhone16,1".to_string(),
+            product_version: "18.4".to_string(),
+            build_version: "22E240".to_string(),
+            connection: "USB".to_string(),
+            model_name: "iPhone 15 Pro".to_string(),
+            channels: vec!["USB".to_string()],
+            sources: vec!["usbmux".to_string()],
+            last_seen_at: 1_700_000_000_000,
+            provisional: false,
+        }
+    }
+
+    fn network_device(udid: &str, name: &str) -> IosDevice {
+        IosDevice {
+            udid: udid.to_string(),
+            name: name.to_string(),
+            device_class: "iPhone".to_string(),
+            product_type: "iPhone16,1".to_string(),
+            product_version: "18.4".to_string(),
+            build_version: "22E240".to_string(),
+            connection: "Network".to_string(),
+            model_name: "iPhone 15 Pro".to_string(),
+            channels: vec!["Network".to_string()],
+            sources: vec!["bonjour".to_string()],
+            last_seen_at: 1_700_000_000_500,
+            provisional: false,
+        }
+    }
+
+    #[test]
+    fn merges_same_udid_with_different_case_and_channels() {
+        let mut devices = vec![usb_device("00008030-AAAA", "iPhone 15")];
+        push_device(&mut devices, network_device("00008030-aaaa", "iPhone 15"));
+        finalize_devices(&mut devices);
+
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].udid, "00008030-AAAA");
+        assert_eq!(devices[0].connection, "USB");
+        assert_eq!(devices[0].channels, vec!["USB", "Network"]);
+        assert_eq!(devices[0].sources, vec!["bonjour", "usbmux"]);
+        assert_eq!(devices[0].last_seen_at, 1_700_000_000_500);
+    }
+
+    #[test]
+    fn bonjour_upgrades_provisional_device_metadata() {
+        let mut devices = vec![provisional_device("00008110-0001")];
+        push_device(&mut devices, network_device("00008110-0001", "iPad Pro"));
+        finalize_devices(&mut devices);
+
+        assert_eq!(devices.len(), 1);
+        assert!(!devices[0].provisional);
+        assert_eq!(devices[0].connection, "Network");
+        assert_eq!(devices[0].name, "iPad Pro");
+        assert_eq!(devices[0].channels, vec!["Network"]);
+        assert!(devices[0]
+            .sources
+            .contains(&"usbmux-simple".to_string()));
+    }
+
+    #[test]
+    fn usb_metadata_wins_when_bonjour_reports_the_same_device() {
+        let mut devices = vec![usb_device("00008030-BBBB", "iPhone 15")];
+        push_device(&mut devices, network_device("00008030-bbbb", "iOS 设备"));
+        finalize_devices(&mut devices);
+
+        assert_eq!(devices[0].connection, "USB");
+        assert_eq!(devices[0].name, "iPhone 15");
+        assert_eq!(devices[0].product_version, "18.4");
+        assert_eq!(devices[0].channels, vec!["USB", "Network"]);
+    }
+
+    #[test]
+    fn sorts_usb_before_wifi_and_keeps_unknown_last() {
+        let mut devices = vec![
+            network_device("wifi-1", "Wi-Fi Phone"),
+            provisional_device("unknown-1"),
+            usb_device("usb-1", "Cable Phone"),
+        ];
+        finalize_devices(&mut devices);
+
+        let order: Vec<&str> = devices.iter().map(|item| item.udid.as_str()).collect();
+        assert_eq!(order, vec!["usb-1", "wifi-1", "unknown-1"]);
+        assert_eq!(devices[2].connection, "unknown");
+    }
+
+    #[test]
+    fn reads_wifi_state_only_when_the_device_answers_clearly() {
+        assert_eq!(parse_wifi_enabled(r#"{"EnableWifiConnections": true}"#), Some(true));
+        assert_eq!(parse_wifi_enabled(r#"{"EnableWifiConnections": false}"#), Some(false));
+        assert_eq!(parse_wifi_enabled(r#"{"EnableWifiConnections": null}"#), None);
+        assert_eq!(parse_wifi_enabled("not json"), None);
+        assert_eq!(parse_wifi_enabled(""), None);
+    }
 }

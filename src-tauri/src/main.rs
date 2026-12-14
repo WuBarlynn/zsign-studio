@@ -258,64 +258,47 @@ fn build_env(app: &AppHandle) -> Value {
         }
     };
 
-    let usbmux_item = match backend::run_backend(
-        &app,
-        &[
-            "usbmux".to_string(),
-            "list".to_string(),
-            "--simple".to_string(),
-        ],
-        RunOptions {
-            timeout: Some(Duration::from_secs(20)),
-            ..Default::default()
-        },
-    ) {
-        Ok(result) if result.code == 0 => {
-            let count = serde_json::from_str::<Value>(result.stdout.trim())
-                .ok()
-                .and_then(|value| value.as_array().map(|items| items.len()))
-                .unwrap_or(0);
-            let hint = if count > 0 {
-                None
-            } else if cfg!(target_os = "windows") {
-                Some("Windows 需要安装 Apple Devices（Microsoft Store）或 iTunes 来提供驱动与 usbmuxd 服务。")
-            } else if cfg!(target_os = "linux") {
-                Some("Linux 需要安装 usbmuxd；多数发行版可用 sudo apt install usbmuxd。")
+    // Reuse the same normalized scan as the device page so the counts cannot disagree.
+    let scan = backend::list_devices(&app, false);
+    let usbmux_item = if scan.channel_ok {
+        let count = scan.devices.len();
+        let usb = scan
+            .devices
+            .iter()
+            .filter(|device| device.channels.iter().any(|channel| channel == "USB"))
+            .count();
+        let wifi = scan
+            .devices
+            .iter()
+            .filter(|device| device.channels.iter().any(|channel| channel == "Network"))
+            .count();
+        let hint = if count > 0 {
+            None
+        } else if cfg!(target_os = "windows") {
+            Some("Windows 需要安装 Apple Devices（Microsoft Store）或 iTunes 来提供驱动与 usbmuxd 服务。")
+        } else if cfg!(target_os = "linux") {
+            Some("Linux 需要安装 usbmuxd；多数发行版可用 sudo apt install usbmuxd。")
+        } else {
+            Some("请用数据线连接设备并解锁，或确认设备与电脑在同一 Wi-Fi。")
+        };
+        json!({
+            "key": "usbmux",
+            "label": "USB / Wi-Fi 设备通道",
+            "ok": true,
+            "detail": if count > 0 {
+                format!("已发现 {count} 台设备（USB {usb} · Wi-Fi {wifi}）")
             } else {
-                Some("请用数据线连接设备并解锁，或确认设备与电脑在同一 Wi-Fi。")
-            };
-            json!({
-                "key": "usbmux",
-                "label": "USB / Wi-Fi 设备通道",
-                "ok": true,
-                "detail": if count > 0 { format!("已发现 {count} 台设备") } else { "usbmuxd 运行正常，暂未连接设备".to_string() },
-                "hint": hint
-            })
-        }
-        Ok(result) => {
-            let detail = truncate_error(&tail_lines(
-                if result.stderr.trim().is_empty() { &result.stdout } else { &result.stderr },
-                4,
-            ));
-            json!({
-                "key": "usbmux",
-                "label": "USB / Wi-Fi 设备通道",
-                "ok": false,
-                "detail": if detail.is_empty() { "usbmuxd 不可用".to_string() } else { detail },
-                "hint": if cfg!(target_os = "windows") {
-                    "请安装 Apple Devices（Microsoft Store）或 iTunes，并确保 Apple Mobile Device Service 正在运行。"
-                } else if cfg!(target_os = "linux") {
-                    "请安装 usbmuxd 并启动服务：sudo apt install usbmuxd"
-                } else {
-                    "macOS 自带 usbmuxd。若仍不可用，请尝试重新插拔数据线或重启。"
-                }
-            })
-        }
-        Err(err) => json!({
+                "usbmuxd 运行正常，暂未发现设备".to_string()
+            },
+            "hint": hint
+        })
+    } else {
+        let detail = truncate_error(scan.error.as_deref().unwrap_or_default());
+        json!({
             "key": "usbmux",
             "label": "USB / Wi-Fi 设备通道",
             "ok": false,
-            "detail": truncate_error(&err),
+            "detail": if detail.is_empty() { "usbmuxd 不可用".to_string() } else { detail },
             "hint": if cfg!(target_os = "windows") {
                 "请安装 Apple Devices（Microsoft Store）或 iTunes，并确保 Apple Mobile Device Service 正在运行。"
             } else if cfg!(target_os = "linux") {
@@ -323,7 +306,7 @@ fn build_env(app: &AppHandle) -> Value {
             } else {
                 "macOS 自带 usbmuxd。若仍不可用，请尝试重新插拔数据线或重启。"
             }
-        }),
+        })
     };
 
     json!({
@@ -633,13 +616,23 @@ fn pairing_reveal(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn devices_list(app: AppHandle) -> Value {
-    let result = tauri::async_runtime::spawn_blocking(move || backend::list_devices(&app))
-        .await
-        .unwrap_or_else(|err| Err(err.to_string()));
+async fn devices_list(app: AppHandle, full: Option<bool>) -> Value {
+    let full = full.unwrap_or(false);
+    let result =
+        tauri::async_runtime::spawn_blocking(move || backend::list_devices(&app, full)).await;
     match result {
-        Ok(devices) => json!({ "devices": devices }),
-        Err(error) => json!({ "devices": [], "error": error }),
+        Ok(scan) => json!({
+            "devices": scan.devices,
+            "channelOk": scan.channel_ok,
+            "error": scan.error,
+            "bonjourProbed": scan.bonjour_probed,
+            "scannedAt": scan.scanned_at
+        }),
+        Err(error) => json!({
+            "devices": [],
+            "channelOk": false,
+            "error": error.to_string()
+        }),
     }
 }
 

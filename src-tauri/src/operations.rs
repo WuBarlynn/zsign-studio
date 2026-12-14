@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Manager};
 
-use crate::backend::{enable_wifi_connections, install_package, pair_device};
+use crate::backend::{enable_wifi_connections, install_package, pair_device, WifiOutcome};
 use crate::jobs::{BackupInfo, InstalledInfo, JobManager, JobResult, JobState};
 use crate::pairing::backup_pair_record;
 use crate::zsign::{sign_ipa, SignOptions};
@@ -30,6 +30,7 @@ pub fn start_sign_operation(
                     backup: None,
                     udid: None,
                     transport: None,
+                    wifi_confirmed: None,
                 };
                 if options.install_after_sign && !job_handle.is_canceled() {
                     if let Some(udid) = options.install_device_udid.clone() {
@@ -141,6 +142,7 @@ pub fn start_install_operation(
                         backup: None,
                         udid: Some(udid),
                         transport: Some(transport),
+                        wifi_confirmed: None,
                     }),
                 );
             }
@@ -222,6 +224,7 @@ pub fn start_pair_operation(
                         backup,
                         udid: Some(udid),
                         transport: None,
+                        wifi_confirmed: None,
                     }),
                 );
             }
@@ -260,11 +263,22 @@ pub fn start_wifi_operation(
             connection.as_deref(),
         );
         match result {
-            Ok(()) => {
-                job_handle.log(
-                    "已开启。断开数据线后，设备会通过同一 Wi-Fi 出现在设备列表中。",
-                    "system",
-                );
+            Ok(outcome) => {
+                let confirmed = outcome != WifiOutcome::Unconfirmed;
+                match outcome {
+                    WifiOutcome::AlreadyEnabled => job_handle.log(
+                        "无线连接本来就是开启状态，无需重复设置。",
+                        "system",
+                    ),
+                    WifiOutcome::Enabled => job_handle.log(
+                        "已开启。断开数据线后，设备会通过同一 Wi-Fi 出现在设备列表中。",
+                        "system",
+                    ),
+                    WifiOutcome::Unconfirmed => job_handle.log(
+                        "无线设置已提交，但设备未回读确认。请拔线后刷新设备列表验证。",
+                        "system",
+                    ),
+                }
                 job_handle.finish(
                     if job_handle.is_canceled() {
                         "canceled"
@@ -280,6 +294,7 @@ pub fn start_wifi_operation(
                         backup: None,
                         udid: Some(udid),
                         transport: None,
+                        wifi_confirmed: Some(confirmed),
                     }),
                 );
             }

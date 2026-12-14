@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { daysUntil, expiryLabel, expiryTone, isExpired } from './format'
+import {
+  daysUntil,
+  deviceChannelLabel,
+  expiryLabel,
+  expiryTone,
+  formatClock,
+  isExpired
+} from './format'
 
 const NOW = new Date('2026-12-14T12:00:00+08:00').getTime()
 
@@ -51,5 +58,22 @@ describe('certificate expiry', () => {
     expect(expiryTone('not-a-date')).toBe('unknown')
     expect(expiryLabel('not-a-date')).toBe('未知')
     expect(isExpired('not-a-date')).toBe(false)
+  })
+})
+
+describe('device labels', () => {
+  it('shows every channel for one physical device', () => {
+    expect(deviceChannelLabel({ connection: 'USB', channels: ['USB', 'Network'] })).toBe(
+      'USB + Wi-Fi'
+    )
+    expect(deviceChannelLabel({ connection: 'USB', channels: ['USB'] })).toBe('USB')
+    expect(deviceChannelLabel({ connection: 'Network' })).toBe('Wi-Fi')
+    expect(deviceChannelLabel({ connection: 'unknown', channels: [] })).toBe('未知')
+  })
+
+  it('formats the last scan time and rejects missing values', () => {
+    expect(formatClock(undefined)).toBe('—')
+    expect(formatClock(0)).toBe('—')
+    expect(formatClock(NOW)).toMatch(/\d{1,2}:\d{2}:\d{2}/)
   })
 })

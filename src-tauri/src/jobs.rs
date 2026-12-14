@@ -43,6 +43,9 @@ pub struct JobResult {
     pub udid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    /// WiFi operation confirmed by reading the state back from the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wifi_confirmed: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize)]

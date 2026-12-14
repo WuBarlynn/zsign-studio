@@ -79,6 +79,15 @@ export function shortUdid(udid: string): string {
   return `${udid.slice(0, 8)}…${udid.slice(-8)}`
 }
 
+export function formatClock(timestamp?: number | null): string {
+  if (!timestamp) return '—'
+  return new Date(timestamp).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit'
+  })
+}
+
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '—'
   if (ms < 1000) return `${Math.round(ms)} ms`
@@ -92,6 +101,19 @@ export function formatDuration(ms: number): string {
 export function connectionLabel(connection: string): string {
   if (connection === 'USB') return 'USB'
   if (connection === 'Network') return 'Wi-Fi'
+  return '未知'
+}
+
+export function deviceChannelLabel(device: {
+  connection: string
+  channels?: string[]
+}): string {
+  const channels = device.channels?.length ? device.channels : [device.connection]
+  const usb = channels.includes('USB')
+  const wifi = channels.includes('Network')
+  if (usb && wifi) return 'USB + Wi-Fi'
+  if (usb) return 'USB'
+  if (wifi) return 'Wi-Fi'
   return '未知'
 }
 
