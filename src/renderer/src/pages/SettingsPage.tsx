@@ -2,6 +2,8 @@ import React, { useEffect } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
+  Download,
   ExternalLink,
   FileCog,
   FolderOpen,
@@ -21,6 +23,7 @@ import { PageHeader } from '../components/Layout'
 import { Badge, Button, Field, Segmented, Switch } from '../components/ui'
 import { CopyButton } from '../components/CopyButton'
 import { formatClock } from '../lib/format'
+import { buildDiagnostics } from '../lib/diagnostics'
 
 export function SettingsPage(): React.JSX.Element {
   const {
@@ -37,6 +40,8 @@ export function SettingsPage(): React.JSX.Element {
     devicesChannelOk,
     pairing,
     refreshDevices,
+    activeJob,
+    jobLogs,
     pushToast
   } = useStudio()
 
@@ -67,6 +72,43 @@ export function SettingsPage(): React.JSX.Element {
         ? `暂未发现设备 · 最近扫描 ${formatClock(devicesScannedAt)}`
         : '正在扫描…'
 
+  const buildDiagnosticsText = (): string =>
+    buildDiagnostics({
+      meta,
+      env,
+      settings,
+      devices,
+      pairing,
+      job: activeJob,
+      logs: jobLogs
+    })
+
+  const copyDiagnostics = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(buildDiagnosticsText())
+      pushToast('success', '诊断信息已复制', '密码、完整 UDID 与个人路径已脱敏')
+    } catch (err) {
+      pushToast(
+        'error',
+        '复制诊断信息失败',
+        err instanceof Error ? err.message : String(err)
+      )
+    }
+  }
+
+  const exportDiagnostics = async (): Promise<void> => {
+    try {
+      const path = await window.studio.diagnostics.export(buildDiagnosticsText())
+      if (path) pushToast('success', '诊断信息已导出', path)
+    } catch (err) {
+      pushToast(
+        'error',
+        '导出诊断信息失败',
+        err instanceof Error ? err.message : String(err)
+      )
+    }
+  }
+
   const chooseOutputDir = async (): Promise<void> => {
     const dir = await window.studio.dialog.pickDirectory()
     if (dir) await updateSettings({ outputDir: dir })
@@ -74,7 +116,10 @@ export function SettingsPage(): React.JSX.Element {
 
   const chooseBinary = async (kind: 'zsign' | 'backend', path: string): Promise<void> => {
     if (!path) return
-    await updateSettings(kind === 'zsign' ? { zsignPath: path } : { backendPath: path })
+    const saved = await updateSettings(
+      kind === 'zsign' ? { zsignPath: path } : { backendPath: path }
+    )
+    if (!saved) return
     await refreshEnv()
     pushToast('success', kind === 'zsign' ? '已更新 zsign 路径' : '已更新设备后端路径')
   }
@@ -87,7 +132,8 @@ export function SettingsPage(): React.JSX.Element {
   }
 
   const resetBinary = async (kind: 'zsign' | 'backend'): Promise<void> => {
-    await updateSettings(kind === 'zsign' ? { zsignPath: '' } : { backendPath: '' })
+    const saved = await updateSettings(kind === 'zsign' ? { zsignPath: '' } : { backendPath: '' })
+    if (!saved) return
     await refreshEnv()
   }
 
@@ -425,14 +471,24 @@ export function SettingsPage(): React.JSX.Element {
                 </div>
               </div>
               <div className="path-item">
-                <div className="path-label">运行日志</div>
-                <div className="path-value mono" title={env?.logFile}>
-                  {env?.logFile ?? '—'}
-                </div>
+                <div className="path-label">诊断日志</div>
+                <div className="path-value">仅保留本次会话，不会自动写入磁盘。</div>
                 <div className="path-actions">
-                  <CopyButton value={env?.logFile ?? ''} label="复制" />
-                  <Button size="sm" variant="ghost" icon={<Terminal size={14} />} onClick={() => void reveal(env?.logFile)}>
-                    打开
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Copy size={14} />}
+                    onClick={() => void copyDiagnostics()}
+                  >
+                    复制诊断
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Download size={14} />}
+                    onClick={() => void exportDiagnostics()}
+                  >
+                    导出
                   </Button>
                 </div>
               </div>

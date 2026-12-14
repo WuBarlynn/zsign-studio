@@ -45,6 +45,9 @@ const api: StudioApi = {
   env: {
     check: () => invoke<EnvStatus>('env_check')
   },
+  diagnostics: {
+    export: (text) => invoke<string | null>('diagnostics_export', { text })
+  },
   ipa: {
     pick: () => invoke<string | null>('ipa_pick'),
     inspect: (path) => invoke('ipa_inspect', { path }),

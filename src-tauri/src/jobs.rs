@@ -3,6 +3,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::backend::InstallAttemptInfo;
@@ -90,6 +91,8 @@ pub struct Job {
     state: Mutex<JobState>,
     cancel: Arc<AtomicBool>,
     lines: Mutex<Vec<JobLogLine>>,
+    pending: Mutex<Vec<JobLogLine>>,
+    closed: AtomicBool,
     seq: AtomicU64,
 }
 
@@ -146,16 +149,31 @@ impl Job {
                 lines.drain(0..excess);
             }
         }
+        // Batched by the flusher thread so chatty tools cannot flood the webview.
+        self.pending.lock().unwrap().push(entry);
+    }
+
+    /// Emits buffered lines as one event. Returns true once the job is closed
+    /// and nothing remains, which lets its flusher thread exit.
+    fn flush_logs(&self) -> bool {
+        let batch: Vec<JobLogLine> = {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.is_empty() {
+                return self.closed.load(Ordering::SeqCst);
+            }
+            pending.drain(..).collect()
+        };
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.app.emit(
             "studio:job-event",
             json!({
-                "type": "log",
+                "type": "logs",
                 "jobId": self.id,
                 "seq": seq,
-                "line": entry
+                "lines": batch
             }),
         );
+        self.closed.load(Ordering::SeqCst) && self.pending.lock().unwrap().is_empty()
     }
 
     pub fn log_text(&self) -> String {
@@ -221,6 +239,9 @@ impl Job {
                 state.result = result;
             }
         }
+        self.closed.store(true, Ordering::SeqCst);
+        // Flush the tail before the terminal state so its logs are not lost.
+        self.flush_logs();
         self.emit_state();
     }
 }
@@ -266,6 +287,8 @@ impl JobManager {
             }),
             cancel: Arc::new(AtomicBool::new(false)),
             lines: Mutex::new(Vec::new()),
+            pending: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
             seq: AtomicU64::new(0),
         });
         // The job id is generated after the struct literal; patch it in.
@@ -280,6 +303,17 @@ impl JobManager {
         *active = Some(job.clone());
         drop(active);
         job.emit_state();
+        // One lightweight flusher per job; it exits as soon as the job closes.
+        let weak = Arc::downgrade(&job);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(120));
+            let Some(job) = weak.upgrade() else {
+                break;
+            };
+            if job.flush_logs() {
+                break;
+            }
+        });
         Ok(job)
     }
 

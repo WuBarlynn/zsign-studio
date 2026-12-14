@@ -57,6 +57,9 @@ export interface StudioApi {
   env: {
     check(): Promise<EnvStatus>
   }
+  diagnostics: {
+    export(text: string): Promise<string | null>
+  }
   ipa: {
     pick(): Promise<string | null>
     inspect(path: string): Promise<IpaInfo>

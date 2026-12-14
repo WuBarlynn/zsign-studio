@@ -222,10 +222,11 @@ export interface JobState {
 }
 
 export interface JobEvent {
-  type: 'log' | 'state'
+  type: 'log' | 'logs' | 'state'
   jobId: string
   seq?: number
   line?: JobLogLine
+  lines?: JobLogLine[]
   state?: JobState
 }
 
@@ -253,7 +254,6 @@ export interface EnvStatus {
   arch: string
   dataDir: string
   pairingHome: string
-  logFile: string
   items: EnvCheckItem[]
 }
 

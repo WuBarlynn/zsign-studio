@@ -73,14 +73,6 @@ pub fn data_dir(app: &AppHandle) -> PathBuf {
     }
 }
 
-pub fn logs_dir(app: &AppHandle) -> PathBuf {
-    ensure_dir(&data_dir(app).join("logs"))
-}
-
-pub fn log_file(app: &AppHandle) -> PathBuf {
-    logs_dir(app).join("zsign-studio.log")
-}
-
 pub fn certificates_dir(app: &AppHandle) -> PathBuf {
     ensure_dir(&data_dir(app).join("certificates"))
 }
@@ -158,7 +150,6 @@ pub fn bundled_backend_path(app: &AppHandle) -> PathBuf {
 
 pub fn ensure_app_dirs(app: &AppHandle) {
     let _ = data_dir(app);
-    let _ = logs_dir(app);
     let _ = certificates_dir(app);
     let _ = pairing_library_dir(app);
     let _ = default_output_dir(app);

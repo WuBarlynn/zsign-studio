@@ -116,7 +116,7 @@ interface StudioContextValue {
   refreshPairing: () => Promise<void>
   refreshDevices: (silent?: boolean, full?: boolean) => Promise<void>
   refreshEnv: () => Promise<void>
-  updateSettings: (patch: Partial<StudioSettings>) => Promise<void>
+  updateSettings: (patch: Partial<StudioSettings>) => Promise<boolean>
   activeJob: JobState | null
   jobLogs: JobLogLine[]
   startSign: (options: SignOptions) => Promise<JobState | null>
@@ -308,12 +308,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   }, [pushToast, setLoadingKey])
 
   const updateSettings = useCallback(
-    async (patch: Partial<StudioSettings>): Promise<void> => {
+    async (patch: Partial<StudioSettings>): Promise<boolean> => {
       try {
         const next = await window.studio.settings.update(patch)
         setSettings(next)
+        return true
       } catch (err) {
         pushToast('error', '保存设置失败', errorMessage(err))
+        return false
       }
     },
     [pushToast]
@@ -386,10 +388,32 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   const beginJob = useCallback(
     (job: JobState): JobState => {
+      const existing = activeJobRef.current
+      if (existing && existing.jobId === job.jobId) {
+        // A terminal event may have arrived before the start invoke resolved.
+        if ((existing.seq ?? 0) < (job.seq ?? 0)) {
+          jobSeq.current.set(job.jobId, job.seq ?? 0)
+          activeJobRef.current = job
+          setActiveJob(job)
+        }
+        return job
+      }
       jobSeq.current.set(job.jobId, job.seq ?? 0)
       activeJobRef.current = job
       setActiveJob(job)
       setJobLogs([])
+      // Very short jobs may flush their logs before this invoke resolves.
+      void (async () => {
+        try {
+          const lines = await window.studio.jobs.logs(job.jobId)
+          if (activeJobRef.current?.jobId !== job.jobId) return
+          setJobLogs((prev) =>
+            prev.length >= lines.length ? prev : lines.slice(-MAX_JOB_LOG_LINES)
+          )
+        } catch {
+          // The live stream still fills in as events arrive.
+        }
+      })()
       return job
     },
     []
@@ -484,11 +508,14 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         jobSeq.current.set(event.jobId, seq)
       }
 
-      if (event.type === 'log' && event.line) {
+      if ((event.type === 'log' || event.type === 'logs')) {
         const current = activeJobRef.current
         if (!current || current.jobId !== event.jobId) return
+        const incoming =
+          event.type === 'logs' ? (event.lines ?? []) : event.line ? [event.line] : []
+        if (incoming.length === 0) return
         setJobLogs((prev) => {
-          const next = [...prev, event.line!]
+          const next = [...prev, ...incoming]
           return next.length > MAX_JOB_LOG_LINES ? next.slice(-MAX_JOB_LOG_LINES) : next
         })
         return

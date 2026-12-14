@@ -149,12 +149,8 @@ fn settings_get(state: State<SettingsState>) -> StudioSettings {
 }
 
 #[tauri::command]
-fn settings_update(
-    app: AppHandle,
-    _state: State<SettingsState>,
-    patch: Value,
-) -> Result<StudioSettings, String> {
-    Ok(settings::update_settings(&app, patch))
+fn settings_update(app: AppHandle, patch: Value) -> Result<StudioSettings, String> {
+    settings::update_settings(&app, patch)
 }
 
 #[tauri::command]
@@ -315,7 +311,6 @@ fn build_env(app: &AppHandle) -> Value {
         "arch": paths::arch_name(),
         "dataDir": paths::data_dir(&app).display().to_string(),
         "pairingHome": paths::pairing_home_dir(&app).display().to_string(),
-        "logFile": paths::log_file(&app).display().to_string(),
         "items": [zsign_item, backend_item, usbmux_item]
     })
 }
@@ -778,6 +773,28 @@ async fn sign_pick_output(app: AppHandle, default_path: Option<String>) -> Optio
     .flatten()
 }
 
+#[tauri::command]
+async fn diagnostics_export(app: AppHandle, text: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let name = "zsign-diagnostics.txt".to_string();
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_title("导出诊断信息")
+            .set_file_name(name)
+            .add_filter("文本", &["txt"])
+            .blocking_save_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, text).map_err(|err| format!("写入诊断文件失败：{err}"))?;
+        Ok(Some(path.display().to_string()))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
 fn initial_ipa_argument() -> Option<String> {
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
@@ -804,6 +821,7 @@ fn main() {
                 zsign_path: None,
                 backend_path: None,
             }),
+            write_lock: Mutex::new(()),
         })
         .manage(JobManager::default())
         .setup(|app| {
@@ -854,6 +872,7 @@ fn main() {
             settings_get,
             settings_update,
             env_check,
+            diagnostics_export,
             window_state,
             window_minimize,
             window_toggle_maximize,

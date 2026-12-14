@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Check, Copy, Terminal } from 'lucide-react'
+import { Check, Copy, Terminal, X } from 'lucide-react'
 import type { JobLogLine } from '@shared/types'
 
 export function LogConsole({
@@ -13,7 +13,7 @@ export function LogConsole({
 }): React.JSX.Element {
   const boxRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'ok' | 'fail'>('idle')
 
   useEffect(() => {
     if (!pinned) return
@@ -25,11 +25,11 @@ export function LogConsole({
     const text = lines.map((line) => line.line).join('\n')
     try {
       await navigator.clipboard.writeText(text)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
+      setCopyState('ok')
     } catch {
-      // ignore clipboard failures
+      setCopyState('fail')
     }
+    window.setTimeout(() => setCopyState('idle'), 1800)
   }
 
   return (
@@ -41,8 +41,14 @@ export function LogConsole({
           <span className="log-count">{lines.length}</span>
         </span>
         <button className="log-copy" onClick={() => void copyAll()} disabled={lines.length === 0}>
-          {copied ? <Check size={13} /> : <Copy size={13} />}
-          {copied ? '已复制' : '复制'}
+          {copyState === 'ok' ? (
+            <Check size={13} />
+          ) : copyState === 'fail' ? (
+            <X size={13} />
+          ) : (
+            <Copy size={13} />
+          )}
+          {copyState === 'ok' ? '已复制' : copyState === 'fail' ? '复制失败' : '复制'}
         </button>
       </div>
       <div

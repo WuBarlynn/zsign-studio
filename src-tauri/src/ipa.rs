@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 
 use crate::paths::default_output_dir;
@@ -36,6 +36,7 @@ pub struct IpaInfo {
 struct CacheEntry {
     mtime: u128,
     size: u64,
+    used_at: u64,
     info: IpaInfo,
 }
 
@@ -51,8 +52,31 @@ pub struct AppBundleInfo {
 
 static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
 
+const CACHE_LIMIT: usize = 8;
+
 fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Keeps the most recently used entries; icons can be large, so the cache is bounded.
+fn trim_cache(entries: &mut HashMap<String, CacheEntry>, limit: usize) {
+    while entries.len() > limit {
+        let Some(oldest) = entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.used_at)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest);
+    }
 }
 
 fn as_string(value: Option<&Value>) -> Option<String> {
@@ -427,8 +451,9 @@ pub fn inspect_ipa(ipa_path: &str) -> Result<IpaInfo, String> {
     let size = metadata.len();
     let key = absolute.display().to_string();
 
-    if let Some(entry) = cache().lock().unwrap().get(&key) {
+    if let Some(entry) = cache().lock().unwrap().get_mut(&key) {
         if entry.mtime == mtime && entry.size == size {
+            entry.used_at = now_ms();
             return Ok(entry.info.clone());
         }
     }
@@ -535,14 +560,19 @@ pub fn inspect_ipa(ipa_path: &str) -> Result<IpaInfo, String> {
         }
     }
 
-    cache().lock().unwrap().insert(
-        key,
-        CacheEntry {
-            mtime,
-            size,
-            info: result.clone(),
-        },
-    );
+    {
+        let mut entries = cache().lock().unwrap();
+        entries.insert(
+            key,
+            CacheEntry {
+                mtime,
+                size,
+                used_at: now_ms(),
+                info: result.clone(),
+            },
+        );
+        trim_cache(&mut entries, CACHE_LIMIT);
+    }
     Ok(result)
 }
 
@@ -631,4 +661,44 @@ pub fn suggest_output_path(app: &AppHandle, ipa_path: &str, app_name: Option<&st
         index += 1;
     }
     candidate.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(used_at: u64) -> CacheEntry {
+        CacheEntry {
+            mtime: 0,
+            size: 0,
+            used_at,
+            info: IpaInfo {
+                path: String::new(),
+                file_name: String::new(),
+                size: 0,
+                modified_at: 0,
+                bundle_id: String::new(),
+                name: String::new(),
+                version: String::new(),
+                build: String::new(),
+                min_os: None,
+                executable: None,
+                app_folder_name: None,
+                icon_data_url: None,
+            },
+        }
+    }
+
+    #[test]
+    fn trims_the_least_recently_used_ipa_entries() {
+        let mut entries = HashMap::new();
+        for (key, used) in [("a", 1u64), ("b", 2), ("c", 3)] {
+            entries.insert(key.to_string(), entry(used));
+        }
+        trim_cache(&mut entries, 2);
+        assert_eq!(entries.len(), 2);
+        assert!(!entries.contains_key("a"));
+        assert!(entries.contains_key("b"));
+        assert!(entries.contains_key("c"));
+    }
 }
