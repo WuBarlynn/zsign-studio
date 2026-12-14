@@ -36,7 +36,8 @@ const api: StudioApi = {
     toggleMaximize: () => invoke<void>('window_toggle_maximize'),
     close: () => invoke<void>('window_close'),
     onWindowState: (callback) => subscribe<WindowState>('studio:window-state', callback),
-    onOpenFile: (callback) => subscribe<string>('studio:open-file', callback)
+    onOpenFile: (callback) => subscribe<string>('studio:open-file', callback),
+    takeLaunchPaths: () => invoke<string[]>('take_launch_paths')
   },
   settings: {
     get: () => invoke<StudioSettings>('settings_get'),

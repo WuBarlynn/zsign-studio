@@ -39,6 +39,15 @@
     "resources": [
       "resources/bin/**/*"
     ],
+    "fileAssociations": [
+      {
+        "ext": ["ipa"],
+        "name": "iOS 应用包",
+        "description": "iOS App Package",
+        "role": "Editor",
+        "mimeType": "application/octet-stream"
+      }
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

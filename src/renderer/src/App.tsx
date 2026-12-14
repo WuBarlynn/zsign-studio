@@ -10,6 +10,7 @@ import { CertificatesPage } from './pages/CertificatesPage'
 import { PairingPage } from './pages/PairingPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { classifyDroppedPaths, deliverDroppedPaths } from './lib/drop-router'
+import { isJobBusy } from './lib/job-status'
 
 function Shell(): React.JSX.Element {
   const {
@@ -20,6 +21,7 @@ function Shell(): React.JSX.Element {
     openIpa,
     setCertImportSeed,
     refreshPairing,
+    activeJob,
     pushToast
   } = useStudio()
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -48,11 +50,17 @@ function Shell(): React.JSX.Element {
 
       const groups = classifyDroppedPaths(paths)
       const notes: string[] = []
+      const busy = isJobBusy(activeJob?.status)
 
       if (groups.ipa.length > 0) {
-        void openIpa(groups.ipa[0])
-        if (groups.ipa.length > 1) {
-          notes.push(`${groups.ipa.length - 1} 个其他 IPA 未载入`)
+        if (busy) {
+          pushToast('warning', '任务进行中', '当前任务结束或取消前不能切换 IPA')
+          notes.push('任务进行中，未切换 IPA')
+        } else {
+          void openIpa(groups.ipa[0])
+          if (groups.ipa.length > 1) {
+            notes.push(`${groups.ipa.length - 1} 个其他 IPA 未载入`)
+          }
         }
       }
 
@@ -95,7 +103,7 @@ function Shell(): React.JSX.Element {
       }
       if (notes.length > 0) pushToast('info', '文件处理说明', notes.join('；'))
     },
-    [openIpa, pushToast, refreshPairing, setCertImportSeed, setRoute]
+    [activeJob, openIpa, pushToast, refreshPairing, setCertImportSeed, setRoute]
   )
 
   useEffect(() => {
@@ -165,9 +173,23 @@ function Shell(): React.JSX.Element {
   }, [handleIncomingPaths])
 
   useEffect(() => {
-    return window.studio.app.onOpenFile((filePath) => {
+    let disposed = false
+    // Subscribe before draining so a warm open cannot slip between the two.
+    const unsubscribe = window.studio.app.onOpenFile((filePath) => {
       handleIncomingPaths([filePath])
     })
+    void window.studio.app
+      .takeLaunchPaths()
+      .then((paths) => {
+        if (!disposed && paths.length > 0) handleIncomingPaths(paths)
+      })
+      .catch(() => {
+        // Launch-queue errors are not actionable; drag and picker still work.
+      })
+    return () => {
+      disposed = true
+      unsubscribe()
+    }
   }, [handleIncomingPaths])
 
   if (loading.boot) {

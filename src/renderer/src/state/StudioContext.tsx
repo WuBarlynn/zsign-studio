@@ -323,6 +323,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   const openIpa = useCallback(
     async (path: string): Promise<IpaInfo | null> => {
+      if (isJobBusy(activeJobRef.current?.status)) {
+        pushToast('warning', '任务进行中', '请等待当前任务结束或取消后再切换 IPA')
+        return null
+      }
       const requestId = ipaRequestId.current + 1
       ipaRequestId.current = requestId
       setLoadingKey('ipa', true)

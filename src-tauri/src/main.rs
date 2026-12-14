@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
@@ -795,6 +796,66 @@ async fn diagnostics_export(app: AppHandle, text: String) -> Result<Option<Strin
     .map_err(|err| err.to_string())?
 }
 
+#[derive(Default)]
+struct LaunchState {
+    /// Paths opened before the webview was ready to consume them.
+    queue: Mutex<Vec<String>>,
+    ready: AtomicBool,
+}
+
+fn enqueue_launch_path(launch: &LaunchState, path: String) {
+    let mut queue = launch
+        .queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    push_unique_path(&mut queue, path);
+}
+
+fn push_unique_path(queue: &mut Vec<String>, path: String) {
+    if !queue.iter().any(|item| item == &path) {
+        queue.push(path);
+    }
+}
+
+fn deliver_launch_paths(app: &AppHandle, paths: Vec<String>) {
+    let launch = app.state::<LaunchState>();
+    {
+        let mut queue = launch
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Until the renderer takes the queue, keep paths for its first request.
+        if !launch.ready.load(Ordering::SeqCst) {
+            for path in paths {
+                push_unique_path(&mut queue, path);
+            }
+            return;
+        }
+    }
+    for path in paths {
+        let _ = app.emit("studio:open-file", path);
+    }
+}
+
+fn focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn take_launch_paths(state: State<LaunchState>) -> Vec<String> {
+    let mut queue = state
+        .queue
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let paths = std::mem::take(&mut *queue);
+    state.ready.store(true, Ordering::SeqCst);
+    paths
+}
+
 fn initial_ipa_argument() -> Option<String> {
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
@@ -824,6 +885,7 @@ fn main() {
             write_lock: Mutex::new(()),
         })
         .manage(JobManager::default())
+        .manage(LaunchState::default())
         .setup(|app| {
             let handle = app.handle().clone();
             paths::ensure_app_dirs(&handle);
@@ -859,11 +921,8 @@ fn main() {
             }
 
             if let Some(ipa) = initial_ipa_argument() {
-                let target = handle.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(900));
-                    let _ = target.emit("studio:open-file", ipa);
-                });
+                // The renderer consumes this queue on mount; no fixed delay needed.
+                enqueue_launch_path(&app.state::<LaunchState>(), ipa);
             }
             Ok(())
         })
@@ -873,6 +932,7 @@ fn main() {
             settings_update,
             env_check,
             diagnostics_export,
+            take_launch_paths,
             window_state,
             window_minimize,
             window_toggle_maximize,
@@ -915,6 +975,57 @@ fn main() {
             sign_pick_dylibs,
             sign_pick_output
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running ZSign Studio");
+        .build(tauri::generate_context!())
+        .expect("error while building ZSign Studio")
+        .run(|handle, event| {
+            #[cfg(target_os = "macos")]
+            {
+                match event {
+                    tauri::RunEvent::Opened { urls } => {
+                        // Reuse the window that is already open.
+                        focus_main_window(handle);
+                        let paths: Vec<String> = urls
+                            .iter()
+                            .filter_map(|url| url.to_file_path().ok())
+                            .map(|path| path.display().to_string())
+                            .collect();
+                        if !paths.is_empty() {
+                            deliver_launch_paths(handle, paths);
+                        }
+                    }
+                    tauri::RunEvent::Reopen { .. } => focus_main_window(handle),
+                    _ => {}
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (handle, event);
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_queue_is_deduplicated_and_drained_once() {
+        let launch = LaunchState::default();
+        enqueue_launch_path(&launch, "/tmp/a.ipa".to_string());
+        enqueue_launch_path(&launch, "/tmp/a.ipa".to_string());
+        enqueue_launch_path(&launch, "/tmp/b.ipa".to_string());
+        {
+            let queue = launch.queue.lock().unwrap();
+            assert_eq!(*queue, vec!["/tmp/a.ipa", "/tmp/b.ipa"]);
+        }
+        let paths = {
+            let mut queue = launch.queue.lock().unwrap();
+            let paths = std::mem::take(&mut *queue);
+            launch.ready.store(true, Ordering::SeqCst);
+            paths
+        };
+        assert_eq!(paths.len(), 2);
+        assert!(launch.ready.load(Ordering::SeqCst));
+        assert!(launch.queue.lock().unwrap().is_empty());
+    }
 }

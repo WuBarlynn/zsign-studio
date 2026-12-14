@@ -49,6 +49,8 @@ export interface StudioApi {
     close(): Promise<void>
     onWindowState(callback: (state: WindowState) => void): () => void
     onOpenFile(callback: (filePath: string) => void): () => void
+    /** Drains paths opened before the renderer was ready. */
+    takeLaunchPaths(): Promise<string[]>
   }
   settings: {
     get(): Promise<StudioSettings>
