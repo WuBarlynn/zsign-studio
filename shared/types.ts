@@ -166,6 +166,14 @@ export interface SignResult {
   }
 }
 
+export interface InstallAttemptInfo {
+  label: string
+  ok: boolean
+  kind?: string
+  summary?: string
+  elapsedMs: number
+}
+
 export interface JobResult {
   outputPath?: string
   outputSize?: number
@@ -174,6 +182,8 @@ export interface JobResult {
     ok: boolean
     transport: string
     error?: string
+    kind?: string
+    attempts?: InstallAttemptInfo[]
   }
   backup?: {
     ok: boolean
@@ -182,6 +192,8 @@ export interface JobResult {
   }
   udid?: string
   transport?: string
+  /** Source package of a standalone install. */
+  ipaPath?: string
   /** WiFi readback result; false means the setting was not confirmed. */
   wifiConfirmed?: boolean
 }

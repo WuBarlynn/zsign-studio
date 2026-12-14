@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
+use crate::backend::InstallAttemptInfo;
 use crate::exec::now_ms;
 
 #[derive(Clone, Debug, Serialize)]
@@ -14,6 +15,10 @@ pub struct InstalledInfo {
     pub transport: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<InstallAttemptInfo>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -43,6 +48,9 @@ pub struct JobResult {
     pub udid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transport: Option<String>,
+    /// Source package of a standalone install, used to match a retained artifact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ipa_path: Option<String>,
     /// WiFi operation confirmed by reading the state back from the device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wifi_confirmed: Option<bool>,
@@ -358,6 +366,8 @@ mod tests {
                     ok: false,
                     transport: "USB".to_string(),
                     error: Some("device disconnected".to_string()),
+                    kind: Some("disconnected".to_string()),
+                    attempts: vec![],
                 }),
                 ..Default::default()
             }),

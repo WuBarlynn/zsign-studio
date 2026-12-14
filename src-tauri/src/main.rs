@@ -3,6 +3,7 @@
 mod backend;
 mod certs;
 mod exec;
+mod install_error;
 mod ipa;
 mod jobs;
 mod operations;

@@ -7,6 +7,9 @@ use std::time::Duration;
 use tauri::AppHandle;
 
 use crate::exec::{run_command, tail_lines, LineHandler, RunOptions, Stream};
+use crate::install_error::{
+    classify_install_error, install_error_advice, InstallErrorKind,
+};
 use crate::jobs::Job;
 use crate::paths::{pairing_home_dir, temp_root_dir};
 use crate::settings::backend_path;
@@ -1040,35 +1043,103 @@ fn install_attempts(connection: &str, ipa_path: &str, udid: &str) -> Vec<Install
     attempts
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallAttemptInfo {
+    pub label: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+pub struct InstallReport {
+    pub transport: String,
+    pub attempts: Vec<InstallAttemptInfo>,
+}
+
+pub struct InstallFailure {
+    pub message: String,
+    pub kind: String,
+    pub attempts: Vec<InstallAttemptInfo>,
+}
+
+fn install_failure(
+    kind: InstallErrorKind,
+    summary: &str,
+    network: bool,
+    attempts: Vec<InstallAttemptInfo>,
+) -> InstallFailure {
+    let advice = install_error_advice(kind, network);
+    let message = if kind == InstallErrorKind::Canceled {
+        advice.to_string()
+    } else if summary.trim().is_empty() {
+        format!("安装失败。{advice}")
+    } else {
+        format!("安装失败：{summary}\n{advice}")
+    };
+    InstallFailure {
+        message,
+        kind: kind.as_str().to_string(),
+        attempts,
+    }
+}
+
 pub fn install_package(
     app: &AppHandle,
     ipa_path: &str,
     device: (&str, &str, Option<&str>),
     job: &Arc<Job>,
-) -> Result<String, String> {
+) -> Result<InstallReport, InstallFailure> {
     let (udid, connection, product_version) = device;
+    let network = connection == "Network";
     if !Path::new(ipa_path).exists() {
-        return Err(format!("IPA 文件不存在：{ipa_path}"));
+        return Err(InstallFailure {
+            message: format!("IPA 文件不存在：{ipa_path}"),
+            kind: InstallErrorKind::Unknown.as_str().to_string(),
+            attempts: Vec::new(),
+        });
     }
     let attempts = install_attempts(connection, ipa_path, udid);
     let total = attempts.len();
-    let mut last_error = String::new();
+    let mut records: Vec<InstallAttemptInfo> = Vec::new();
+    let mut last_kind = InstallErrorKind::Unknown;
+    let mut last_summary = String::new();
+    let started = std::time::Instant::now();
+
+    job.log(
+        &format!("共 {total} 个安装通道，单次最长 20 分钟；遇到连接问题会自动换通道，可随时取消。"),
+        "system",
+    );
 
     for (index, attempt) in attempts.iter().enumerate() {
         if job.is_canceled() {
-            return Err("安装已取消".to_string());
+            return Err(install_failure(
+                InstallErrorKind::Canceled,
+                "",
+                network,
+                records,
+            ));
         }
         let extra = product_version
             .map(|version| format!("（iOS {version}）"))
             .unwrap_or_default();
         job.log(
-            &format!("第 {}/{total} 次尝试：{}{extra}", index + 1, attempt.label),
+            &format!(
+                "第 {}/{total} 次尝试：{}{extra}（已用 {} 秒）",
+                index + 1,
+                attempt.label,
+                started.elapsed().as_secs()
+            ),
             "system",
         );
         job.stage("installing");
         job.set_transport(&attempt.label);
 
-        let result = run_backend(
+        let attempt_started = std::time::Instant::now();
+        let result = match run_backend(
             app,
             &attempt.flags,
             RunOptions {
@@ -1076,17 +1147,63 @@ pub fn install_package(
                 cancel: Some(job.cancel_flag()),
                 on_line: Some(job_line_handler(job)),
             },
-        )?;
+        ) {
+            Ok(result) => result,
+            Err(err) => {
+                let detail = classify_install_error(&err, false);
+                let summary = if detail.summary.is_empty() {
+                    err.clone()
+                } else {
+                    detail.summary.clone()
+                };
+                records.push(InstallAttemptInfo {
+                    label: attempt.label.clone(),
+                    ok: false,
+                    kind: Some(detail.kind.as_str().to_string()),
+                    summary: Some(summary.clone()),
+                    elapsed_ms: attempt_started.elapsed().as_millis() as u64,
+                });
+                job.log(&format!("尝试失败：{} — {summary}", attempt.label), "stderr");
+                if !detail.kind.retry_next() {
+                    return Err(install_failure(detail.kind, &summary, network, records));
+                }
+                last_kind = detail.kind;
+                last_summary = summary;
+                continue;
+            }
+        };
 
         if result.canceled {
-            return Err("安装已取消".to_string());
+            records.push(InstallAttemptInfo {
+                label: attempt.label.clone(),
+                ok: false,
+                kind: Some(InstallErrorKind::Canceled.as_str().to_string()),
+                summary: Some("已取消".to_string()),
+                elapsed_ms: attempt_started.elapsed().as_millis() as u64,
+            });
+            return Err(install_failure(
+                InstallErrorKind::Canceled,
+                "已取消",
+                network,
+                records,
+            ));
         }
         if result.code == 0 {
+            records.push(InstallAttemptInfo {
+                label: attempt.label.clone(),
+                ok: true,
+                kind: None,
+                summary: None,
+                elapsed_ms: attempt_started.elapsed().as_millis() as u64,
+            });
             job.log(&format!("安装成功：{}", attempt.label), "system");
-            return Ok(attempt.label.clone());
+            return Ok(InstallReport {
+                transport: attempt.label.clone(),
+                attempts: records,
+            });
         }
 
-        last_error = tail_lines(
+        let raw = tail_lines(
             if result.stderr.trim().is_empty() {
                 &result.stdout
             } else {
@@ -1094,28 +1211,42 @@ pub fn install_package(
             },
             10,
         );
-        if result.timed_out {
-            last_error = format!("安装超时（{}）", attempt.label);
-        }
+        let detail = classify_install_error(&raw, result.timed_out);
+        let summary = if result.timed_out {
+            format!("安装超时（{}）", attempt.label)
+        } else if detail.summary.is_empty() {
+            format!("{} 未返回失败原因", attempt.label)
+        } else {
+            detail.summary.clone()
+        };
+        records.push(InstallAttemptInfo {
+            label: attempt.label.clone(),
+            ok: false,
+            kind: Some(detail.kind.as_str().to_string()),
+            summary: Some(summary.clone()),
+            elapsed_ms: attempt_started.elapsed().as_millis() as u64,
+        });
         job.log(
             &format!(
-                "尝试失败：{}{}",
+                "尝试失败：{} — {}{}",
                 attempt.label,
-                if last_error.is_empty() {
-                    String::new()
+                summary,
+                if detail.kind.retry_next() {
+                    "（将尝试下一个通道）"
                 } else {
-                    format!("\n{last_error}")
+                    "（停止自动重试）"
                 }
             ),
             "stderr",
         );
+        if !detail.kind.retry_next() {
+            return Err(install_failure(detail.kind, &summary, network, records));
+        }
+        last_kind = detail.kind;
+        last_summary = summary;
     }
 
-    Err(format!(
-        "安装失败{}{}\n提示：iOS 17+ 无线安装需要设备与本机在同一 Wi-Fi，且已通过 USB 配对并开启“无线连接”；必要时请重新插入 USB。",
-        if last_error.is_empty() { "" } else { "：" },
-        last_error
-    ))
+    Err(install_failure(last_kind, &last_summary, network, records))
 }
 
 pub fn pairing_home(app: &AppHandle) -> PathBuf {

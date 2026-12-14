@@ -1765,6 +1765,58 @@ body {
   margin-top: 9px;
 }
 
+.attempt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 9px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.attempt-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 9.6px;
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.attempt-row svg {
+  flex-shrink: 0;
+}
+
+.attempt-ok svg {
+  color: var(--success);
+}
+
+.attempt-fail svg {
+  color: var(--danger);
+}
+
+.attempt-label {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.attempt-note {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.attempt-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
 .result-strip {
   display: flex;
   align-items: center;
@@ -1805,6 +1857,26 @@ body {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.result-artifact {
+  margin-top: 9px;
+}
+
+.result-note {
+  margin-top: 2px;
+  font-size: 9.4px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+
+.result-note-danger {
+  color: var(--danger);
+  white-space: normal;
+  word-break: break-word;
 }
 
 /* ============================================================

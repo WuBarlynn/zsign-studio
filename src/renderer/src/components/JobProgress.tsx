@@ -222,8 +222,28 @@ export function JobProgress({
       </div>
 
       {job.error ? <div className="job-error">{job.error}</div> : null}
-      {job.result?.installed && !job.result.installed.ok && job.result.installed.error ? (
+      {job.result?.installed &&
+      !job.result.installed.ok &&
+      job.result.installed.error &&
+      job.result.installed.error !== job.error ? (
         <div className="job-warning">安装失败：{job.result.installed.error}</div>
+      ) : null}
+      {job.result?.installed?.attempts?.length ? (
+        <div className="attempt-list">
+          {job.result.installed.attempts.map((attempt, index) => (
+            <div
+              key={`${attempt.label}-${index}`}
+              className={`attempt-row ${attempt.ok ? 'attempt-ok' : 'attempt-fail'}`}
+            >
+              {attempt.ok ? <Check size={12} /> : <X size={12} />}
+              <span className="attempt-label">{attempt.label}</span>
+              <span className="attempt-note" title={attempt.summary}>
+                {attempt.summary ?? (attempt.ok ? '成功' : '失败')}
+              </span>
+              <span className="attempt-time">{formatDuration(attempt.elapsedMs)}</span>
+            </div>
+          ))}
+        </div>
       ) : null}
 
       {children ? <div className="job-extra">{children}</div> : null}

@@ -23,7 +23,7 @@ import { AppIcon } from '../components/ui'
 import { DeviceGlyph } from '../components/DeviceGlyph'
 import { JobProgress } from '../components/JobProgress'
 import { CopyButton } from '../components/CopyButton'
-import { Modal } from '../components/Modal'
+import { Modal, ConfirmDialog } from '../components/Modal'
 import {
   deviceChannelLabel,
   expiryLabel,
@@ -33,6 +33,7 @@ import {
 } from '../lib/format'
 import { resolveVersionAndBuild } from '../lib/sign-version'
 import { isJobBusy } from '../lib/job-status'
+import { retryArtifactDecision } from '../lib/artifact'
 import type { SignMode } from '../lib/sign-draft'
 import type { PreflightIssue, PreflightResult } from '@shared/types'
 
@@ -63,7 +64,9 @@ export function SignPage(): React.JSX.Element {
     stashedDraft,
     applyStashedDraft,
     dismissStashedDraft,
-    jobSourceName
+    jobSourceName,
+    signArtifact,
+    clearSignArtifact
   } = useStudio()
 
   const [password, setPassword] = useState('')
@@ -71,6 +74,7 @@ export function SignPage(): React.JSX.Element {
   const [formError, setFormError] = useState<string | null>(null)
   const [lastInstallRequested, setLastInstallRequested] = useState(false)
   const [outputConflictOpen, setOutputConflictOpen] = useState(false)
+  const [retryTargetOpen, setRetryTargetOpen] = useState(false)
   const syncedOutputJob = useRef<string | null>(null)
   const [preflight, setPreflight] = useState<PreflightResult | null>(null)
   const preflightRequestId = useRef(0)
@@ -162,11 +166,27 @@ export function SignPage(): React.JSX.Element {
   const effectiveBuild = effective.build
   const signJob =
     activeJob && (activeJob.kind === 'sign' || activeJob.kind === 'install') ? activeJob : null
+  const artifactJob =
+    signArtifact && signJob && signJob.jobId === signArtifact.jobId ? signJob : null
+  const standaloneInstallResult =
+    signArtifact &&
+    activeJob &&
+    activeJob.kind === 'install' &&
+    activeJob.result?.ipaPath === signArtifact.path
+      ? activeJob.result.installed
+      : undefined
+  const artifactInstall = artifactJob?.result?.installed ?? standaloneInstallResult
+  const artifactTargetOnline = Boolean(
+    signArtifact?.udid &&
+      devices.some(
+        (device) => device.udid.toLowerCase() === signArtifact.udid?.toLowerCase()
+      )
+  )
   const installRequested =
     lastInstallRequested || (signJob?.kind === 'sign' && Boolean(signJob.result?.installed))
 
   useEffect(() => {
-    if (!signJob || signJob.status !== 'success' || !signJob.result?.outputPath) return
+    if (!signJob || !signJob.result?.outputPath) return
     if (syncedOutputJob.current === signJob.jobId) return
     syncedOutputJob.current = signJob.jobId
     // The backend may renumber a conflicting target; keep the draft on the real path.
@@ -388,11 +408,30 @@ export function SignPage(): React.JSX.Element {
     await submitSign(overwrite)
   }
 
-  const retryInstall = async (): Promise<void> => {
-    const output = signJob?.result?.outputPath
-    if (!output || !selectedDevice) return
+  const retryArtifactInstall = async (force = false): Promise<void> => {
+    if (!signArtifact) return
+    const decision = retryArtifactDecision(signArtifact.udid, selectedDevice?.udid)
+    if (decision === 'blocked-no-device' || !selectedDevice) {
+      pushToast('warning', '没有可安装的设备', '请连接原目标设备，或在安装目标中选择新设备')
+      return
+    }
+    if (decision === 'confirm-target' && !force) {
+      setRetryTargetOpen(true)
+      return
+    }
+    let exists = false
+    try {
+      exists = await window.studio.sign.checkOutput(signArtifact.path)
+    } catch {
+      exists = false
+    }
+    if (!exists) {
+      pushToast('error', '签名产物已不可用', '文件可能已被移动或删除，请重新签名')
+      return
+    }
+    setRetryTargetOpen(false)
     await startInstall({
-      ipaPath: output,
+      ipaPath: signArtifact.path,
       udid: selectedDevice.udid,
       connection: selectedDevice.connection,
       productVersion: selectedDevice.productVersion
@@ -581,47 +620,77 @@ export function SignPage(): React.JSX.Element {
               installRequested={installRequested}
               onCancel={() => void cancelActiveJob()}
               onDismiss={clearJob}
-            >
-              {signJob.status === 'success' && signJob.result?.outputPath ? (
-                <div className="result-strip">
-                  <div className="result-main">
-                    <CheckCircle2 size={18} />
-                    <div>
-                      <div className="result-title">输出文件已生成</div>
-                      <div className="result-path" title={signJob.result.outputPath}>
-                        {signJob.result.outputPath}
-                      </div>
+            />
+          ) : null}
+
+          {signArtifact ? (
+            <div className="result-strip result-artifact">
+              <div className="result-main">
+                {artifactInstall?.ok ? <CheckCircle2 size={18} /> : <FileUp size={18} />}
+                <div>
+                  <div className="result-title">
+                    {artifactInstall?.ok ? '已安装到设备' : '签名产物已生成'}
+                    {signJob?.jobId === signArtifact.jobId && signJob.status === 'canceled'
+                      ? '（后续步骤已取消）'
+                      : ''}
+                  </div>
+                  <div className="result-path" title={signArtifact.path}>
+                    {signArtifact.path}
+                  </div>
+                  {artifactInstall && !artifactInstall.ok ? (
+                    <div className="result-note result-note-danger">
+                      {artifactInstall.error ?? '安装未成功，可重试安装'}
                     </div>
-                  </div>
-                  <div className="result-actions">
-                    {signJob.result.installed?.ok ? (
-                      <Badge variant="success">已安装 · {signJob.result.installed.transport}</Badge>
-                    ) : signJob.result.installed && !signJob.result.installed.ok && selectedDevice ? (
-                      <Button size="sm" variant="subtle" onClick={() => void retryInstall()} disabled={busy}>
-                        重试安装
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="subtle"
-                      onClick={() => void window.studio.ipa.reveal(signJob.result!.outputPath!)}
-                    >
-                      在文件夹中显示
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        clearJob()
-                        clearIpa()
-                      }}
-                    >
-                      再签一个
-                    </Button>
-                  </div>
+                  ) : null}
+                  {!artifactInstall && signArtifact.udid ? (
+                    <div className="result-note">
+                      目标设备 {shortUdid(signArtifact.udid)}
+                      {artifactTargetOnline ? ' · 已连接' : ' · 当前未连接'}
+                    </div>
+                  ) : null}
                 </div>
-              ) : null}
-            </JobProgress>
+              </div>
+              <div className="result-actions">
+                {artifactInstall?.ok ? (
+                  <Badge variant="success">已安装 · {artifactInstall.transport}</Badge>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="subtle"
+                    onClick={() => void retryArtifactInstall()}
+                    disabled={busy || !selectedDevice}
+                    title={
+                      !selectedDevice
+                        ? '请先连接设备并在安装目标中选择'
+                        : signArtifact.udid &&
+                            signArtifact.udid.toLowerCase() !== selectedDevice.udid.toLowerCase()
+                          ? '目标设备已变化，点击后需要确认'
+                          : '重新安装该产物'
+                    }
+                  >
+                    重试安装
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="subtle"
+                  onClick={() => void window.studio.ipa.reveal(signArtifact.path)}
+                >
+                  在文件夹中显示
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    clearJob()
+                    clearSignArtifact()
+                    clearIpa()
+                  }}
+                >
+                  再签一个
+                </Button>
+              </div>
+            </div>
           ) : null}
 
           <section className="card app-card" id="sign-ipa" tabIndex={-1}>
@@ -1083,6 +1152,19 @@ export function SignPage(): React.JSX.Element {
           {outputPath}
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={retryTargetOpen}
+        title="安装到其他设备？"
+        description={
+          signArtifact && selectedDevice
+            ? `该产物原本用于 ${shortUdid(signArtifact.udid ?? '未知设备')}。现在将安装到 ${selectedDevice.name}（${shortUdid(selectedDevice.udid)}），请确认设备已解锁并已信任本机。`
+            : '目标设备与签名时不同，请确认后再继续安装。'
+        }
+        confirmLabel="仍要安装"
+        onConfirm={() => void retryArtifactInstall(true)}
+        onClose={() => setRetryTargetOpen(false)}
+      />
     </div>
   )
 }

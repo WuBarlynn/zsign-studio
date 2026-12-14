@@ -58,6 +58,17 @@ export interface StashedDraft {
   fields: PackageFields
 }
 
+/** A signed output that outlives the job that produced it. */
+export interface SignArtifact {
+  path: string
+  size?: number
+  jobId: string
+  appName?: string
+  /** Device the sign job tried to install to, when install-after-sign was on. */
+  udid?: string
+  createdAt: number
+}
+
 export type SignDraftUpdater =
   | Partial<SignDraft>
   | ((draft: SignDraft) => SignDraft)
@@ -99,6 +110,8 @@ interface StudioContextValue {
   applyStashedDraft: () => void
   dismissStashedDraft: () => void
   jobSourceName: string | null
+  signArtifact: SignArtifact | null
+  clearSignArtifact: () => void
   refreshCerts: () => Promise<void>
   refreshPairing: () => Promise<void>
   refreshDevices: (silent?: boolean, full?: boolean) => Promise<void>
@@ -149,6 +162,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const [signDraft, setSignDraft] = useState<SignDraft>(() => createSignDraft())
   const [stashedDraft, setStashedDraft] = useState<StashedDraft | null>(null)
   const [jobSourceName, setJobSourceName] = useState<string | null>(null)
+  const [signArtifact, setSignArtifact] = useState<SignArtifact | null>(null)
   const [loading, setLoading] = useState<StudioContextValue['loading']>({
     boot: true,
     certs: false,
@@ -456,6 +470,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     setJobSourceName(null)
   }, [])
 
+  const clearSignArtifact = useCallback((): void => {
+    setSignArtifact(null)
+  }, [])
+
   useEffect(() => {
     const unsubscribe = window.studio.jobs.onEvent((event) => {
       const seq = event.seq ?? 0
@@ -497,6 +515,17 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
       }
       activeJobRef.current = state
       setActiveJob(state)
+      if (state.kind === 'sign' && state.result?.outputPath) {
+        // Keep the artifact after a canceled install or a later standalone install.
+        setSignArtifact({
+          path: state.result.outputPath,
+          size: state.result.outputSize,
+          jobId: state.jobId,
+          appName: selectedIpaRef.current?.name,
+          udid: state.result.udid,
+          createdAt: state.finishedAt ?? Date.now()
+        })
+      }
       if (isJobBusy(state.status)) return
       const key = `${state.jobId}:${state.status}`
       if (handledJobs.current.has(key)) return
@@ -582,6 +611,16 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
             jobSeq.current.set(restored.jobId, restored.seq ?? 0)
             activeJobRef.current = restored
             setActiveJob(restored)
+            if (restored.kind === 'sign' && restored.result?.outputPath) {
+              setSignArtifact({
+                path: restored.result.outputPath,
+                size: restored.result.outputSize,
+                jobId: restored.jobId,
+                appName: selectedIpaRef.current?.name,
+                udid: restored.result.udid,
+                createdAt: restored.finishedAt ?? Date.now()
+              })
+            }
             const logs = await window.studio.jobs.logs(restored.jobId)
             setJobLogs(logs.slice(-MAX_JOB_LOG_LINES))
           }
@@ -693,6 +732,8 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     applyStashedDraft,
     dismissStashedDraft,
     jobSourceName,
+    signArtifact,
+    clearSignArtifact,
     refreshCerts,
     refreshPairing,
     refreshDevices,

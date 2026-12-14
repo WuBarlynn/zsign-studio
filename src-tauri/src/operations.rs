@@ -31,7 +31,13 @@ pub fn start_sign_operation(
                     udid: None,
                     transport: None,
                     wifi_confirmed: None,
+
+                    ipa_path: None,
                 };
+                if options.install_after_sign {
+                    // Remember the intended target even when the install fails or is canceled.
+                    job_result.udid = options.install_device_udid.clone();
+                }
                 if options.install_after_sign && !job_handle.is_canceled() {
                     if let Some(udid) = options.install_device_udid.clone() {
                         let connection = options
@@ -48,25 +54,36 @@ pub fn start_sign_operation(
                             ),
                             &job_handle,
                         ) {
-                            Ok(transport) => {
+                            Ok(report) => {
                                 job_result.installed = Some(InstalledInfo {
                                     ok: true,
-                                    transport: transport.clone(),
+                                    transport: report.transport.clone(),
                                     error: None,
+                                    kind: None,
+                                    attempts: report.attempts,
                                 });
-                                job_result.transport = Some(transport);
+                                job_result.transport = Some(report.transport);
                             }
-                            Err(error) => {
-                                let message = message_of(error);
+                            Err(failure) => {
+                                job_handle.log(
+                                    &format!(
+                                        "{}：{}",
+                                        if failure.kind == "canceled" {
+                                            "签名完成，安装已取消"
+                                        } else {
+                                            "签名成功，但安装失败"
+                                        },
+                                        failure.message
+                                    ),
+                                    "stderr",
+                                );
                                 job_result.installed = Some(InstalledInfo {
                                     ok: false,
                                     transport: String::new(),
-                                    error: Some(message.clone()),
+                                    error: Some(failure.message),
+                                    kind: Some(failure.kind),
+                                    attempts: failure.attempts,
                                 });
-                                job_handle.log(
-                                    &format!("签名成功，但安装失败：{message}"),
-                                    "stderr",
-                                );
                             }
                         }
                     }
@@ -122,7 +139,7 @@ pub fn start_install_operation(
             &job_handle,
         );
         match result {
-            Ok(transport) => {
+            Ok(report) => {
                 job_handle.finish(
                     if job_handle.is_canceled() {
                         "canceled"
@@ -136,25 +153,45 @@ pub fn start_install_operation(
                         duration_ms: None,
                         installed: Some(InstalledInfo {
                             ok: true,
-                            transport: transport.clone(),
+                            transport: report.transport.clone(),
                             error: None,
+                            kind: None,
+                            attempts: report.attempts,
                         }),
                         backup: None,
                         udid: Some(udid),
-                        transport: Some(transport),
+                        transport: Some(report.transport),
                         wifi_confirmed: None,
+                        ipa_path: Some(ipa_path),
                     }),
                 );
             }
-            Err(error) => {
+            Err(failure) => {
+                job_handle.log(&failure.message, "stderr");
                 job_handle.finish(
                     if job_handle.is_canceled() {
                         "canceled"
                     } else {
                         "failed"
                     },
-                    Some(message_of(error)),
-                    None,
+                    Some(failure.message.clone()),
+                    Some(JobResult {
+                        output_path: None,
+                        output_size: None,
+                        duration_ms: None,
+                        installed: Some(InstalledInfo {
+                            ok: false,
+                            transport: String::new(),
+                            error: Some(failure.message),
+                            kind: Some(failure.kind),
+                            attempts: failure.attempts,
+                        }),
+                        backup: None,
+                        udid: Some(udid),
+                        transport: None,
+                        wifi_confirmed: None,
+                        ipa_path: Some(ipa_path),
+                    }),
                 );
             }
         }
@@ -225,6 +262,8 @@ pub fn start_pair_operation(
                         udid: Some(udid),
                         transport: None,
                         wifi_confirmed: None,
+
+                        ipa_path: None,
                     }),
                 );
             }
@@ -295,6 +334,8 @@ pub fn start_wifi_operation(
                         udid: Some(udid),
                         transport: None,
                         wifi_confirmed: Some(confirmed),
+
+                        ipa_path: None,
                     }),
                 );
             }
