@@ -18,6 +18,7 @@ import { DropZone } from '../components/DropZone'
 import { CopyButton } from '../components/CopyButton'
 import { Modal, ConfirmDialog, PromptDialog } from '../components/Modal'
 import { expiryLabel, expiryTone, formatDate } from '../lib/format'
+import { pushDropConsumer } from '../lib/drop-router'
 import type { CertAsset } from '@shared/types'
 
 export function CertificatesPage(): React.JSX.Element {
@@ -46,12 +47,38 @@ export function CertificatesPage(): React.JSX.Element {
 
   useEffect(() => {
     if (!certImportSeed) return
-    setImportP12(certImportSeed.p12Path ?? '')
-    setImportProfile(certImportSeed.profilePath ?? '')
+    // Seeds may arrive one material at a time; never clear what the dialog already holds.
+    if (certImportSeed.p12Path) setImportP12(certImportSeed.p12Path)
+    if (certImportSeed.profilePath) setImportProfile(certImportSeed.profilePath)
     setImportError(null)
     setImportOpen(true)
     setCertImportSeed(null)
   }, [certImportSeed, setCertImportSeed])
+
+  // While the import dialog is open it consumes drops first, so a native drop never jumps pages.
+  useEffect(() => {
+    if (!importOpen) return
+    return pushDropConsumer({
+      id: 'cert-import-dialog',
+      handle: (paths) => {
+        const p12 = paths.filter((file) => /\.(p12|pfx)$/i.test(file))
+        const profiles = paths.filter((file) => file.toLowerCase().endsWith('.mobileprovision'))
+        if (p12.length === 0 && profiles.length === 0) {
+          pushToast('warning', '导入面板只接受证书材料', '请拖入 .p12 与 .mobileprovision')
+          return true
+        }
+        if (p12.length > 0) {
+          setImportP12(p12[0])
+          setImportError(null)
+        }
+        if (profiles.length > 0) {
+          setImportProfile(profiles[0])
+          setImportError(null)
+        }
+        return true
+      }
+    })
+  }, [importOpen, pushToast])
 
   const resetImport = (): void => {
     setImportP12('')

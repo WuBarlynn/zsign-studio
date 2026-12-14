@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,6 +31,7 @@ import {
   shortUdid
 } from '../lib/format'
 import { resolveVersionAndBuild } from '../lib/sign-version'
+import type { SignMode } from '../lib/sign-draft'
 
 export function SignPage(): React.JSX.Element {
   const {
@@ -44,81 +45,88 @@ export function SignPage(): React.JSX.Element {
     activeCert,
     devices,
     devicesError,
-    settings,
     activeJob,
     jobLogs,
     startSign,
     startInstall,
     cancelActiveJob,
     clearJob,
-    updateSettings,
     refreshDevices,
     pushToast,
-    setRoute
+    setRoute,
+    signDraft,
+    updateSignDraft,
+    stashedDraft,
+    applyStashedDraft,
+    dismissStashedDraft,
+    jobSourceName
   } = useStudio()
 
-  const [mode, setMode] = useState<'cert' | 'adhoc'>('cert')
-  const [certId, setCertId] = useState(activeCert?.id ?? '')
   const [password, setPassword] = useState('')
-  const [bundleId, setBundleId] = useState('')
-  const [bundleName, setBundleName] = useState('')
-  const [bundleVersion, setBundleVersion] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [zipLevel, setZipLevel] = useState(0)
-  const [enableDocs, setEnableDocs] = useState(false)
-  const [removeExtensions, setRemoveExtensions] = useState(false)
-  const [removeWatch, setRemoveWatch] = useState(false)
-  const [removeUisd, setRemoveUisd] = useState(false)
-  const [force, setForce] = useState(false)
-  const [dylibs, setDylibs] = useState<string[]>([])
-  const [weakInject, setWeakInject] = useState(false)
-  const [injectExtensions, setInjectExtensions] = useState(false)
-  const [installAfter, setInstallAfter] = useState(false)
-  const [deviceUdid, setDeviceUdid] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
   const [lastInstallRequested, setLastInstallRequested] = useState(false)
 
-  const modeInit = useRef(false)
-  const settingsInit = useRef(false)
+  const {
+    mode,
+    certId,
+    bundleId,
+    bundleName,
+    bundleVersion,
+    zipLevel,
+    enableDocuments: enableDocs,
+    removeExtensions,
+    removeWatch,
+    removeUisd,
+    force,
+    dylibs,
+    weakInject,
+    injectExtensions,
+    installAfter,
+    deviceUdid
+  } = signDraft
+
+  const setMode = (value: SignMode): void => updateSignDraft({ mode: value })
+  const setCertId = (value: string): void => updateSignDraft({ certId: value })
+  const setBundleId = (value: string): void => updateSignDraft({ bundleId: value })
+  const setBundleName = (value: string): void => updateSignDraft({ bundleName: value })
+  const setBundleVersion = (value: string): void => updateSignDraft({ bundleVersion: value })
+  const setZipLevel = (value: number): void => updateSignDraft({ zipLevel: value })
+  const setEnableDocs = (value: boolean): void => updateSignDraft({ enableDocuments: value })
+  const setRemoveExtensions = (value: boolean): void => updateSignDraft({ removeExtensions: value })
+  const setRemoveWatch = (value: boolean): void => updateSignDraft({ removeWatch: value })
+  const setRemoveUisd = (value: boolean): void => updateSignDraft({ removeUisd: value })
+  const setForce = (value: boolean): void => updateSignDraft({ force: value })
+  const setWeakInject = (value: boolean): void => updateSignDraft({ weakInject: value })
+  const setInjectExtensions = (value: boolean): void => updateSignDraft({ injectExtensions: value })
+  const setInstallAfter = (value: boolean): void => updateSignDraft({ installAfter: value })
+  const setDeviceUdid = (value: string): void => updateSignDraft({ deviceUdid: value })
 
   useEffect(() => {
-    if (modeInit.current || loading.boot || loading.certs) return
-    modeInit.current = true
-    if (!activeCert) setMode('adhoc')
-  }, [activeCert, loading.boot, loading.certs])
-
-  useEffect(() => {
-    if (!certId && activeCert) {
-      setCertId(activeCert.id)
-      setMode('cert')
-    }
-  }, [activeCert, certId])
-
-  useEffect(() => {
-    if (!settings || settingsInit.current) return
-    settingsInit.current = true
-    setInstallAfter(settings.autoInstallAfterSign)
-    if (settings.lastDeviceUdid) setDeviceUdid(settings.lastDeviceUdid)
-  }, [settings])
+    if (!certId || loading.certs) return
+    if (certs.some((cert) => cert.id === certId)) return
+    updateSignDraft({ certId: '' })
+    pushToast('warning', '所选证书已被删除', '请重新选择签名证书')
+  }, [certId, certs, loading.certs, pushToast, updateSignDraft])
 
   useEffect(() => {
     if (!deviceUdid) {
-      if (devices.length > 0) setDeviceUdid(devices[0].udid)
+      if (devices.length > 0) updateSignDraft({ deviceUdid: devices[0].udid })
       return
     }
     const match = devices.find(
       (device) => device.udid.toLowerCase() === deviceUdid.toLowerCase()
     )
-    if (match && match.udid !== deviceUdid) setDeviceUdid(match.udid)
-  }, [devices, deviceUdid])
+    if (match && match.udid !== deviceUdid) updateSignDraft({ deviceUdid: match.udid })
+  }, [devices, deviceUdid, updateSignDraft])
 
   useEffect(() => {
     setFormError(null)
   }, [selectedIpa?.path, mode, certId, installAfter, deviceUdid])
 
   const selectedCert = useMemo(
-    () => certs.find((cert) => cert.id === certId) ?? (mode === 'cert' ? activeCert : undefined),
-    [activeCert, certId, certs, mode]
+    () => certs.find((cert) => cert.id === certId),
+    [certId, certs]
   )
   const selectedDevice = useMemo(
     () =>
@@ -152,7 +160,13 @@ export function SignPage(): React.JSX.Element {
   const warnings: Array<{ tone: 'warn' | 'danger'; text: string }> = []
   if (mode === 'cert') {
     if (!selectedCert) {
-      warnings.push({ tone: 'warn', text: '还没有可用证书，请先导入证书或切换到 Ad-hoc 模式。' })
+      warnings.push({
+        tone: 'warn',
+        text:
+          certs.length === 0
+            ? '还没有可用证书，请先导入证书或切换到 Ad-hoc 模式。'
+            : '请选择签名证书，或切换到 Ad-hoc 模式。'
+      })
     } else {
       if (expiryTone(selectedCert.notAfter) === 'danger') {
         warnings.push({ tone: 'danger', text: `签名证书已于 ${selectedCert.notAfter?.slice(0, 10)} 过期。` })
@@ -216,13 +230,6 @@ export function SignPage(): React.JSX.Element {
       return
     }
 
-    if (settings) {
-      void updateSettings({
-        lastDeviceUdid: deviceUdid || undefined,
-        autoInstallAfterSign: installAfter
-      })
-    }
-
     const installRequestedNow = installAfter && Boolean(selectedDevice)
     setLastInstallRequested(installRequestedNow)
 
@@ -274,8 +281,18 @@ export function SignPage(): React.JSX.Element {
   const addDylibs = async (): Promise<void> => {
     const paths = await window.studio.sign.pickDylibs()
     if (paths.length) {
-      setDylibs((prev) => Array.from(new Set([...prev, ...paths])))
+      updateSignDraft((draft) => ({
+        ...draft,
+        dylibs: Array.from(new Set([...draft.dylibs, ...paths]))
+      }))
     }
+  }
+
+  const removeDylib = (path: string): void => {
+    updateSignDraft((draft) => ({
+      ...draft,
+      dylibs: draft.dylibs.filter((item) => item !== path)
+    }))
   }
 
   if (!selectedIpa) {
@@ -500,6 +517,19 @@ export function SignPage(): React.JSX.Element {
             </div>
           </section>
 
+          {stashedDraft ? (
+            <div className="inline-warning">
+              <AlertTriangle size={14} />
+              <span style={{ flex: 1 }}>已重置「{stashedDraft.sourceName}」的覆盖项</span>
+              <Button size="sm" variant="ghost" onClick={applyStashedDraft}>
+                沿用
+              </Button>
+              <button className="icon-btn" onClick={dismissStashedDraft} aria-label="忽略沿用提示">
+                <X size={14} />
+              </button>
+            </div>
+          ) : null}
+
           <section className="card">
             <div className="section-head">
               <div>
@@ -531,6 +561,11 @@ export function SignPage(): React.JSX.Element {
                 <div className="form-grid">
                   <Field label="签名证书" required hint="可在「证书」页面管理多个签名身份">
                     <select className="input select" value={selectedCert?.id ?? ''} onChange={(event) => setCertId(event.target.value)}>
+                      {selectedCert ? null : (
+                        <option value="" disabled>
+                          请选择签名证书
+                        </option>
+                      )}
                       {certs.map((cert) => (
                         <option key={cert.id} value={cert.id}>
                           {cert.displayName} · {cert.teamId ?? '未知团队'}
@@ -695,7 +730,7 @@ export function SignPage(): React.JSX.Element {
                     {dylibs.map((dylib) => (
                       <span key={dylib} className="dylib-chip" title={dylib}>
                         <span className="dylib-name">{dylib.split(/[\\/]/).pop()}</span>
-                        <button className="dylib-remove" onClick={() => setDylibs((prev) => prev.filter((item) => item !== dylib))} aria-label="移除">
+                        <button className="dylib-remove" onClick={() => removeDylib(dylib)} aria-label="移除">
                           <X size={12} />
                         </button>
                       </span>
@@ -789,6 +824,12 @@ export function SignPage(): React.JSX.Element {
                 <span>应用</span>
                 <strong>{selectedIpa.name}</strong>
               </div>
+              {signJob && jobSourceName ? (
+                <div className="summary-row">
+                  <span>签名来源</span>
+                  <strong title={jobSourceName}>{jobSourceName}</strong>
+                </div>
+              ) : null}
               <div className="summary-row">
                 <span>版本</span>
                 <strong>{effectiveVersion}</strong>

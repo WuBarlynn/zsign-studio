@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Download,
@@ -26,6 +26,7 @@ import {
   installSelectionPath,
   type InstallSelection
 } from '../lib/install-selection'
+import { pushDropConsumer } from '../lib/drop-router'
 import type { IosDevice } from '@shared/types'
 
 function connectionIcon(connection: IosDevice['connection']): React.ReactNode {
@@ -114,7 +115,7 @@ export function DevicesPage(): React.JSX.Element {
     setInstallError(null)
   }
 
-  const inspectInstallIpa = async (path: string): Promise<void> => {
+  const inspectInstallIpa = React.useCallback(async (path: string): Promise<void> => {
     const requestId = installRequestId.current + 1
     installRequestId.current = requestId
     setInstallSelection({ status: 'loading', requestId, path })
@@ -128,7 +129,31 @@ export function DevicesPage(): React.JSX.Element {
       const error = err instanceof Error ? err.message : String(err)
       setInstallSelection({ status: 'failed', requestId, path, error })
     }
-  }
+  }, [])
+
+  // While the dialog is open it consumes drops first, so a native drop never jumps pages.
+  useEffect(() => {
+    if (!installTarget) return
+    return pushDropConsumer({
+      id: 'install-dialog',
+      handle: (paths) => {
+        const ipas = paths.filter((path) => path.toLowerCase().endsWith('.ipa'))
+        if (installJob?.status === 'running' || installSubmittingRef.current) {
+          pushToast('warning', '安装进行中', '任务执行期间不能替换安装包')
+          return true
+        }
+        if (ipas.length === 0) {
+          pushToast('warning', '安装弹窗只接受 IPA', '证书与配对文件请在各自页面导入')
+          return true
+        }
+        void inspectInstallIpa(ipas[0])
+        if (ipas.length > 1) {
+          pushToast('info', '仅使用第一个 IPA', `另外 ${ipas.length - 1} 个文件未处理`)
+        }
+        return true
+      }
+    })
+  }, [inspectInstallIpa, installJob?.status, installTarget, pushToast])
 
   const pickInstallIpa = async (): Promise<void> => {
     const path = await window.studio.ipa.pick()

@@ -9,6 +9,7 @@ import { DevicesPage } from './pages/DevicesPage'
 import { CertificatesPage } from './pages/CertificatesPage'
 import { PairingPage } from './pages/PairingPage'
 import { SettingsPage } from './pages/SettingsPage'
+import { classifyDroppedPaths, deliverDroppedPaths } from './lib/drop-router'
 
 function Shell(): React.JSX.Element {
   const {
@@ -39,28 +40,36 @@ function Shell(): React.JSX.Element {
     document.documentElement.style.colorScheme = resolvedTheme
   }, [resolvedTheme])
 
-  const handleDroppedPaths = React.useCallback(
+  const handleIncomingPaths = React.useCallback(
     (paths: string[]): void => {
       if (paths.length === 0) return
+      // Dialogs register here while open and consume their own drops once.
+      if (deliverDroppedPaths(paths)) return
 
-      const ipa = paths.find((path) => path.toLowerCase().endsWith('.ipa'))
-      if (ipa) {
-        void openIpa(ipa)
-        return
+      const groups = classifyDroppedPaths(paths)
+      const notes: string[] = []
+
+      if (groups.ipa.length > 0) {
+        void openIpa(groups.ipa[0])
+        if (groups.ipa.length > 1) {
+          notes.push(`${groups.ipa.length - 1} 个其他 IPA 未载入`)
+        }
       }
 
-      const p12 = paths.find((path) => /\.(p12|pfx)$/i.test(path))
-      const profile = paths.find((path) => path.toLowerCase().endsWith('.mobileprovision'))
-      if (p12 || profile) {
-        setCertImportSeed({ p12Path: p12, profilePath: profile })
-        setRoute('certs')
-        return
+      if (groups.cert.length > 0 || groups.profile.length > 0) {
+        setCertImportSeed({ p12Path: groups.cert[0], profilePath: groups.profile[0] })
+        notes.push(
+          groups.ipa.length > 0 ? '证书材料已准备，可在证书页导入' : '证书材料已填入导入面板'
+        )
+        const extras =
+          Math.max(0, groups.cert.length - 1) + Math.max(0, groups.profile.length - 1)
+        if (extras > 0) notes.push(`${extras} 个多余证书材料未使用`)
+        if (groups.ipa.length === 0 && groups.pairing.length === 0) setRoute('certs')
       }
 
-      const plists = paths.filter((path) => path.toLowerCase().endsWith('.plist'))
-      if (plists.length > 0) {
+      if (groups.pairing.length > 0) {
         void (async () => {
-          for (const path of plists) {
+          for (const path of groups.pairing) {
             try {
               const record = await window.studio.pairing.importFile(path)
               pushToast('success', '配对文件已导入', record.udid)
@@ -69,12 +78,22 @@ function Shell(): React.JSX.Element {
             }
           }
           await refreshPairing()
-          setRoute('pairing')
         })()
-        return
+        if (groups.ipa.length === 0 && groups.cert.length === 0 && groups.profile.length === 0) {
+          setRoute('pairing')
+        }
       }
 
-      pushToast('warning', '不支持的文件类型', '支持 IPA、p12、mobileprovision 与 plist')
+      const recognized =
+        groups.ipa.length + groups.cert.length + groups.profile.length + groups.pairing.length
+      if (recognized === 0) {
+        pushToast('warning', '不支持的文件类型', '支持 IPA、p12、mobileprovision 与 plist')
+        return
+      }
+      if (groups.unknown.length > 0) {
+        notes.push(`${groups.unknown.length} 个文件无法识别`)
+      }
+      if (notes.length > 0) pushToast('info', '文件处理说明', notes.join('；'))
     },
     [openIpa, pushToast, refreshPairing, setCertImportSeed, setRoute]
   )
@@ -114,7 +133,7 @@ function Shell(): React.JSX.Element {
           }
         })
         .filter(Boolean)
-      handleDroppedPaths(paths)
+      handleIncomingPaths(paths)
     }
 
     window.addEventListener('dragenter', onDragEnter)
@@ -127,12 +146,12 @@ function Shell(): React.JSX.Element {
       window.removeEventListener('dragleave', onDragLeave)
       window.removeEventListener('drop', onDrop)
     }
-  }, [handleDroppedPaths])
+  }, [handleIncomingPaths])
 
   useEffect(() => {
     const onPaths = (event: Event): void => {
       const paths = (event as CustomEvent<string[]>).detail
-      if (Array.isArray(paths)) handleDroppedPaths(paths)
+      if (Array.isArray(paths)) handleIncomingPaths(paths)
     }
     const onDragState = (event: Event): void => {
       setDragActive(Boolean((event as CustomEvent<boolean>).detail))
@@ -143,7 +162,13 @@ function Shell(): React.JSX.Element {
       window.removeEventListener('studio:paths-dropped', onPaths)
       window.removeEventListener('studio:drag-state', onDragState)
     }
-  }, [handleDroppedPaths])
+  }, [handleIncomingPaths])
+
+  useEffect(() => {
+    return window.studio.app.onOpenFile((filePath) => {
+      handleIncomingPaths([filePath])
+    })
+  }, [handleIncomingPaths])
 
   if (loading.boot) {
     return (

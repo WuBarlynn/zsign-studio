@@ -21,6 +21,15 @@ import type {
   SignOptions,
   StudioSettings
 } from '@shared/types'
+import {
+  createSignDraft,
+  hasPackageEdits,
+  packageFields,
+  withClearedPackageFields,
+  withPackageFields,
+  type PackageFields,
+  type SignDraft
+} from '../lib/sign-draft'
 
 export type Route = 'sign' | 'devices' | 'certs' | 'pairing' | 'settings'
 
@@ -35,6 +44,15 @@ export interface CertImportSeed {
   p12Path?: string
   profilePath?: string
 }
+
+export interface StashedDraft {
+  sourceName: string
+  fields: PackageFields
+}
+
+export type SignDraftUpdater =
+  | Partial<SignDraft>
+  | ((draft: SignDraft) => SignDraft)
 
 interface StudioContextValue {
   meta: AppMeta | null
@@ -60,6 +78,12 @@ interface StudioContextValue {
   setOutputPath: (value: string) => void
   openIpa: (path: string) => Promise<IpaInfo | null>
   clearIpa: () => void
+  signDraft: SignDraft
+  updateSignDraft: (patch: SignDraftUpdater) => void
+  stashedDraft: StashedDraft | null
+  applyStashedDraft: () => void
+  dismissStashedDraft: () => void
+  jobSourceName: string | null
   refreshCerts: () => Promise<void>
   refreshPairing: () => Promise<void>
   refreshDevices: (silent?: boolean) => Promise<void>
@@ -100,6 +124,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const [route, setRoute] = useState<Route>('sign')
   const [selectedIpa, setSelectedIpa] = useState<IpaInfo | null>(null)
   const [outputPath, setOutputPath] = useState('')
+  const [signDraft, setSignDraft] = useState<SignDraft>(() => createSignDraft())
+  const [stashedDraft, setStashedDraft] = useState<StashedDraft | null>(null)
+  const [jobSourceName, setJobSourceName] = useState<string | null>(null)
   const [loading, setLoading] = useState<StudioContextValue['loading']>({
     boot: true,
     certs: false,
@@ -118,6 +145,10 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const handledJobs = useRef<Set<string>>(new Set())
   const deviceRequestInFlight = useRef(false)
   const bootedRef = useRef(false)
+  const selectedIpaRef = useRef<IpaInfo | null>(null)
+  const signDraftRef = useRef<SignDraft>(signDraft)
+  const ipaRequestId = useRef(0)
+  const handledCertSeed = useRef(false)
 
   useEffect(() => {
     settingsRef.current = settings
@@ -126,6 +157,18 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   useEffect(() => {
     activeJobRef.current = activeJob
   }, [activeJob])
+
+  useEffect(() => {
+    selectedIpaRef.current = selectedIpa
+  }, [selectedIpa])
+
+  useEffect(() => {
+    signDraftRef.current = signDraft
+  }, [signDraft])
+
+  const updateSignDraft = useCallback((patch: SignDraftUpdater): void => {
+    setSignDraft((prev) => (typeof patch === 'function' ? patch(prev) : { ...prev, ...patch }))
+  }, [])
 
   const pushToast = useCallback(
     (kind: ToastItem['kind'], title: string, message?: string): void => {
@@ -212,28 +255,67 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
 
   const openIpa = useCallback(
     async (path: string): Promise<IpaInfo | null> => {
+      const requestId = ipaRequestId.current + 1
+      ipaRequestId.current = requestId
       setLoadingKey('ipa', true)
       try {
         const info = await window.studio.ipa.inspect(path)
+        if (ipaRequestId.current !== requestId) return null
         const output = await window.studio.ipa.suggestOutput(path, info.name)
+        if (ipaRequestId.current !== requestId) return null
+
+        const previousPath = signDraftRef.current.ipaPath
+        const previousFields = packageFields(signDraftRef.current)
+        if (previousPath && previousPath !== info.path) {
+          // Package options belong to the previous file; keep them aside for explicit reuse.
+          setStashedDraft(
+            hasPackageEdits(previousFields)
+              ? {
+                  sourceName: selectedIpaRef.current?.name ?? previousPath.split(/[\\/]/).pop() ?? '上一个 IPA',
+                  fields: previousFields
+                }
+              : null
+          )
+          setSignDraft((draft) => withClearedPackageFields({ ...draft, ipaPath: info.path }))
+        } else {
+          setSignDraft((draft) => ({ ...draft, ipaPath: info.path }))
+        }
+
         setSelectedIpa(info)
         setOutputPath(output)
         setRoute('sign')
         pushToast('success', '已载入 IPA', info.name)
         return info
       } catch (err) {
+        if (ipaRequestId.current !== requestId) return null
         pushToast('error', '无法读取 IPA', errorMessage(err))
         return null
       } finally {
-        setLoadingKey('ipa', false)
+        if (ipaRequestId.current === requestId) setLoadingKey('ipa', false)
       }
     },
     [pushToast, setLoadingKey]
   )
 
   const clearIpa = useCallback((): void => {
+    // A pending inspection must not restore the page after the file was removed.
+    ipaRequestId.current += 1
+    setLoadingKey('ipa', false)
     setSelectedIpa(null)
     setOutputPath('')
+    setStashedDraft(null)
+    setSignDraft((draft) => withClearedPackageFields({ ...draft, ipaPath: null }))
+  }, [setLoadingKey])
+
+  const applyStashedDraft = useCallback((): void => {
+    if (!stashedDraft) return
+    setSignDraft((draft) => withPackageFields(draft, stashedDraft.fields))
+    pushToast('info', '已沿用上一个 IPA 的覆盖项', stashedDraft.sourceName)
+    setStashedDraft(null)
+  }, [pushToast, stashedDraft])
+
+  const dismissStashedDraft = useCallback((): void => {
+    setStashedDraft(null)
   }, [])
 
   const beginJob = useCallback(
@@ -249,6 +331,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     async (options: SignOptions): Promise<JobState | null> => {
       try {
         const job = await window.studio.sign.start(options)
+        const source = selectedIpaRef.current
+        setJobSourceName(
+          source && source.path === options.ipaPath
+            ? source.name
+            : options.ipaPath.split(/[\\/]/).pop() ?? options.ipaPath
+        )
         beginJob(job)
         return job
       } catch (err) {
@@ -310,6 +398,7 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   const clearJob = useCallback((): void => {
     setActiveJob(null)
     setJobLogs([])
+    setJobSourceName(null)
   }, [])
 
   useEffect(() => {
@@ -364,13 +453,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
   }, [pushToast, refreshDevices, refreshPairing])
 
   useEffect(() => {
-    const unsubscribe = window.studio.app.onOpenFile((filePath) => {
-      void openIpa(filePath)
-    })
-    return unsubscribe
-  }, [openIpa])
-
-  useEffect(() => {
     if (bootedRef.current) return
     bootedRef.current = true
     void (async () => {
@@ -381,6 +463,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
         ])
         setMeta(appMeta)
         setSettings(appSettings)
+        // Settings seed the first draft only; signing later must not rewrite those defaults.
+        setSignDraft((draft) => ({
+          ...draft,
+          installAfter: appSettings.autoInstallAfterSign,
+          deviceUdid: appSettings.lastDeviceUdid ?? draft.deviceUdid
+        }))
       } catch (err) {
         pushToast('error', '应用初始化失败', errorMessage(err))
       } finally {
@@ -415,6 +503,20 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     return certs.find((cert) => cert.isActive) ?? certs[0]
   }, [certs])
 
+  useEffect(() => {
+    if (loading.boot || loading.certs || activeCert) return
+    setSignDraft((draft) => (draft.mode === 'cert' ? { ...draft, mode: 'adhoc' } : draft))
+  }, [activeCert, loading.boot, loading.certs])
+
+  useEffect(() => {
+    if (handledCertSeed.current || loading.certs || !activeCert) return
+    // Only seed the first available identity; a deleted selection must stay empty.
+    handledCertSeed.current = true
+    setSignDraft((draft) =>
+      draft.certId ? draft : { ...draft, certId: activeCert.id, mode: 'cert' }
+    )
+  }, [activeCert, loading.certs])
+
   const value: StudioContextValue = {
     meta,
     settings,
@@ -432,6 +534,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
     setOutputPath,
     openIpa,
     clearIpa,
+    signDraft,
+    updateSignDraft,
+    stashedDraft,
+    applyStashedDraft,
+    dismissStashedDraft,
+    jobSourceName,
     refreshCerts,
     refreshPairing,
     refreshDevices,
