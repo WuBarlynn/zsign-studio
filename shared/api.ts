@@ -61,6 +61,7 @@ export interface StudioApi {
     delete(id: string): Promise<void>
     setActive(id: string): Promise<void>
     rename(id: string, name: string): Promise<CertAsset>
+    forgetPassword(id: string): Promise<void>
     reveal(id: string): Promise<void>
   }
   pairing: {

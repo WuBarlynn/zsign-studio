@@ -494,6 +494,11 @@ fn certs_rename(app: AppHandle, id: String, name: String) -> Result<certs::CertA
 }
 
 #[tauri::command]
+fn certs_forget_password(app: AppHandle, id: String) -> Result<(), String> {
+    certs::forget_password(&app, &id)
+}
+
+#[tauri::command]
 fn certs_reveal(app: AppHandle, id: String) -> Result<(), String> {
     let asset = certs::list_certificates(&app)
         .into_iter()
@@ -643,6 +648,9 @@ fn devices_enable_wifi(
 fn devices_install(app: AppHandle, request: InstallRequest) -> Result<JobState, String> {
     if request.ipa_path.trim().is_empty() {
         return Err("IPA 路径无效".to_string());
+    }
+    if !Path::new(&request.ipa_path).is_file() {
+        return Err("IPA 文件不存在或已被移动".to_string());
     }
     if request.udid.trim().is_empty() {
         return Err("设备 UDID 无效".to_string());
@@ -823,6 +831,7 @@ fn main() {
             certs_delete,
             certs_set_active,
             certs_rename,
+            certs_forget_password,
             certs_reveal,
             pairing_list,
             pairing_pick_file,

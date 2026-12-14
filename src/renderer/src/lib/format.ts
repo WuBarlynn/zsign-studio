@@ -32,26 +32,44 @@ export function formatDateTime(iso?: string): string {
   })
 }
 
-export function daysUntil(iso?: string): number | null {
+function parseExpiry(iso?: string): Date | null {
   if (!iso) return null
   const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return null
-  return Math.ceil((date.getTime() - Date.now()) / 86_400_000)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+export function isExpired(iso?: string): boolean {
+  const date = parseExpiry(iso)
+  return Boolean(date && date.getTime() <= Date.now())
+}
+
+export function daysUntil(iso?: string): number | null {
+  const date = parseExpiry(iso)
+  if (!date) return null
+  const diff = date.getTime() - Date.now()
+  if (diff <= 0) return 0
+  return Math.ceil(diff / 86_400_000)
 }
 
 export function expiryTone(iso?: string): 'ok' | 'warn' | 'danger' | 'unknown' {
+  const date = parseExpiry(iso)
+  if (!date) return 'unknown'
+  if (date.getTime() <= Date.now()) return 'danger'
   const days = daysUntil(iso)
   if (days === null) return 'unknown'
-  if (days < 0) return 'danger'
   if (days <= 30) return 'warn'
   return 'ok'
 }
 
 export function expiryLabel(iso?: string): string {
-  const days = daysUntil(iso)
-  if (days === null) return '未知'
-  if (days < 0) return `已过期 ${Math.abs(days)} 天`
-  if (days === 0) return '今天到期'
+  const date = parseExpiry(iso)
+  if (!date) return '未知'
+  const diff = Date.now() - date.getTime()
+  if (diff >= 0) {
+    const days = Math.ceil(diff / 86_400_000)
+    return days <= 1 ? '刚刚到期' : `已过期 ${days} 天`
+  }
+  const days = Math.ceil(-diff / 86_400_000)
   if (days <= 60) return `${days} 天后到期`
   return formatDate(iso)
 }

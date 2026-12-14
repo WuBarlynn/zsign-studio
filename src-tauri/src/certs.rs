@@ -11,6 +11,14 @@ use crate::settings::{get_settings, update_settings};
 
 const KEYRING_SERVICE: &str = "ZSign Studio";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PasswordStorage {
+    Keyring,
+    Legacy,
+    None,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CertMeta {
@@ -75,6 +83,7 @@ pub struct CertAsset {
     pub profile: ProfileInfo,
     pub requires_password: bool,
     pub has_stored_password: bool,
+    pub password_storage: PasswordStorage,
     pub created_at: String,
     pub is_active: bool,
 }
@@ -134,25 +143,75 @@ fn delete_password(id: &str) {
     }
 }
 
-fn password_from_meta(meta: &CertMeta) -> Option<String> {
+fn store_password_verified(id: &str, password: &str) -> bool {
+    if !store_password(id, password) {
+        return false;
+    }
+    if load_password(id).as_deref() == Some(password) {
+        return true;
+    }
+    // Do not leave an unreadable entry behind for the next attempt.
+    delete_password(id);
+    false
+}
+
+fn storage_state(value: Option<&str>) -> PasswordStorage {
+    match value {
+        Some("keyring") => PasswordStorage::Keyring,
+        Some(value) if value.starts_with("plain:") => PasswordStorage::Legacy,
+        _ => PasswordStorage::None,
+    }
+}
+
+fn password_storage(meta: &CertMeta) -> PasswordStorage {
+    storage_state(meta.password_enc.as_deref())
+}
+
+fn decode_legacy_password(encoded: &str) -> Option<String> {
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
+fn legacy_password_from_meta(meta: &CertMeta) -> Option<String> {
     let stored = meta.password_enc.as_deref()?;
-    if stored == "keyring" {
-        return load_password(&meta.id);
+    let encoded = stored.strip_prefix("plain:")?;
+    decode_legacy_password(encoded)
+}
+
+fn migrate_legacy_password(app: &AppHandle, meta: &mut CertMeta) -> Option<String> {
+    if password_storage(meta) != PasswordStorage::Legacy {
+        return None;
     }
-    if let Some(encoded) = stored.strip_prefix("plain:") {
-        return base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok());
+    let Some(password) = legacy_password_from_meta(meta) else {
+        // A corrupt legacy value cannot be used; remove it so the user is
+        // prompted for the password instead of retrying it forever.
+        meta.password_enc = None;
+        let _ = write_meta(app, meta);
+        return None;
+    };
+    if store_password_verified(&meta.id, &password) {
+        meta.password_enc = Some("keyring".to_string());
+        let _ = write_meta(app, meta);
     }
-    None
+    Some(password)
+}
+
+fn password_from_meta(app: &AppHandle, meta: &mut CertMeta) -> Option<String> {
+    match password_storage(meta) {
+        PasswordStorage::Keyring => load_password(&meta.id),
+        PasswordStorage::Legacy => migrate_legacy_password(app, meta),
+        PasswordStorage::None => None,
+    }
 }
 
 fn has_stored_password(meta: &CertMeta) -> bool {
-    meta.password_enc
-        .as_deref()
-        .map(|value| value == "keyring" || value.starts_with("plain:"))
-        .unwrap_or(false)
+    password_storage(meta) == PasswordStorage::Keyring
+}
+
+fn new_password_enc(stored: bool) -> Option<String> {
+    stored.then(|| "keyring".to_string())
 }
 
 fn to_asset(app: &AppHandle, meta: &CertMeta) -> CertAsset {
@@ -172,6 +231,7 @@ fn to_asset(app: &AppHandle, meta: &CertMeta) -> CertAsset {
         profile: meta.profile.clone(),
         requires_password: meta.requires_password,
         has_stored_password: has_stored_password(meta),
+        password_storage: password_storage(meta),
         created_at: meta.created_at.clone(),
         is_active: active_id.as_deref() == Some(meta.id.as_str()),
     }
@@ -256,13 +316,8 @@ pub fn import_certificate(
 
         let password_enc = if password.is_empty() {
             None
-        } else if store_password(&id, &password) {
-            Some("keyring".to_string())
         } else {
-            Some(format!(
-                "plain:{}",
-                base64::engine::general_purpose::STANDARD.encode(password.as_bytes())
-            ))
+            new_password_enc(store_password_verified(&id, &password))
         };
 
         let display_name = request
@@ -349,17 +404,25 @@ pub fn get_signing_material(
     id: &str,
     password_override: Option<&str>,
 ) -> Result<(CertAsset, String), String> {
-    let meta = read_meta(app, id).ok_or_else(|| "证书不存在".to_string())?;
-    let mut password = password_override
-        .map(|value| value.trim().to_string())
-        .unwrap_or_default();
+    let mut meta = read_meta(app, id).ok_or_else(|| "证书不存在".to_string())?;
+    let mut password = password_override.unwrap_or_default().to_string();
     if password.is_empty() {
-        password = password_from_meta(&meta).unwrap_or_default();
+        password = password_from_meta(app, &mut meta).unwrap_or_default();
     }
     if meta.requires_password && password.is_empty() {
         return Err("该证书受密码保护，请填写证书密码".to_string());
     }
     Ok((to_asset(app, &meta), password))
+}
+
+/// Removes any stored credential for a certificate. Legacy reversible
+/// passwords can be cleared without re-importing the certificate.
+pub fn forget_password(app: &AppHandle, id: &str) -> Result<(), String> {
+    let mut meta = read_meta(app, id).ok_or_else(|| "证书不存在".to_string())?;
+    meta.password_enc = None;
+    write_meta(app, &meta)?;
+    delete_password(id);
+    Ok(())
 }
 
 /// Persists a password that was successfully used for signing. This also
@@ -372,11 +435,64 @@ pub fn remember_password(app: &AppHandle, id: &str, password: &str) {
     let Some(mut meta) = read_meta(app, id) else {
         return;
     };
-    if meta.password_enc.as_deref() == Some("keyring") {
+    if password_storage(&meta) == PasswordStorage::Keyring
+        && load_password(id).as_deref() == Some(password)
+    {
         return;
     }
-    if store_password(id, password) {
+    if store_password_verified(id, password) {
         meta.password_enc = Some("keyring".to_string());
         let _ = write_meta(app, &meta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decode_legacy_password, new_password_enc, storage_state, PasswordStorage,
+    };
+    use base64::Engine;
+
+    #[test]
+    fn classifies_only_keyring_as_secure_storage() {
+        assert_eq!(storage_state(Some("keyring")), PasswordStorage::Keyring);
+        assert_eq!(
+            storage_state(Some("plain:c2VjcmV0")),
+            PasswordStorage::Legacy
+        );
+        assert_eq!(storage_state(None), PasswordStorage::None);
+        assert_eq!(storage_state(Some("unknown")), PasswordStorage::None);
+    }
+
+    #[test]
+    fn failed_keyring_write_never_falls_back_to_reversible_storage() {
+        assert_eq!(new_password_enc(false), None);
+        assert_eq!(new_password_enc(true).as_deref(), Some("keyring"));
+    }
+
+    #[test]
+    fn legacy_password_preserves_leading_and_trailing_spaces() {
+        let password = "  spaced password  ";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(password);
+        assert_eq!(
+            decode_legacy_password(&encoded).as_deref(),
+            Some(password)
+        );
+    }
+
+    #[test]
+    fn serializes_password_storage_for_renderer() {
+        assert_eq!(
+            serde_json::to_string(&PasswordStorage::Keyring).unwrap(),
+            "\"keyring\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PasswordStorage::Legacy).unwrap(),
+            "\"legacy\""
+        );
+        assert_eq!(
+            serde_json::to_string(&PasswordStorage::None).unwrap(),
+            "\"none\""
+        );
     }
 }

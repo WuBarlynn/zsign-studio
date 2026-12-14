@@ -53,11 +53,13 @@ export interface CertAsset {
   profile: ProfileInfo
   requiresPassword: boolean
   hasStoredPassword: boolean
+  passwordStorage: PasswordStorage
   createdAt: string
   isActive: boolean
 }
 
 export type PairingRecordKind = 'classic' | 'remote'
+export type PasswordStorage = 'keyring' | 'legacy' | 'none'
 
 export interface PairingRecordFile {
   udid: string

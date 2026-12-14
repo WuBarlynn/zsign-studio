@@ -57,6 +57,7 @@ const api: StudioApi = {
     delete: (id) => invoke<void>('certs_delete', { id }),
     setActive: (id) => invoke<void>('certs_set_active', { id }),
     rename: (id, name) => invoke<CertAsset>('certs_rename', { id, name }),
+    forgetPassword: (id) => invoke<void>('certs_forget_password', { id }),
     reveal: (id) => invoke<void>('certs_reveal', { id })
   },
   pairing: {

@@ -181,6 +181,16 @@ export function CertificatesPage(): React.JSX.Element {
     }
   }
 
+  const clearLegacyPassword = async (cert: CertAsset): Promise<void> => {
+    try {
+      await window.studio.certs.forgetPassword(cert.id)
+      await refreshCerts()
+      pushToast('success', '旧版密码已清除', '下次签名时需要重新输入证书密码')
+    } catch (err) {
+      pushToast('error', '清除旧密码失败', err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const card = (cert: CertAsset): React.JSX.Element => {
     const profileExpiryTone = expiryTone(cert.profile.expiresAt)
     const certExpiryTone = expiryTone(cert.notAfter)
@@ -197,6 +207,9 @@ export function CertificatesPage(): React.JSX.Element {
                 {cert.isActive ? <Badge variant="success">默认</Badge> : null}
                 {cert.profile.getTaskAllow ? <Badge variant="info">开发</Badge> : null}
                 {cert.profile.provisionsAllDevices ? <Badge variant="violet">企业 / 全设备</Badge> : null}
+                {cert.passwordStorage === 'legacy' ? (
+                  <Badge variant="warning">旧版密码待迁移</Badge>
+                ) : null}
               </div>
               <div className="cert-cn" title={cert.commonName}>
                 {cert.commonName}
@@ -204,6 +217,16 @@ export function CertificatesPage(): React.JSX.Element {
             </div>
           </div>
           <div className="cert-card-actions">
+            {cert.passwordStorage === 'legacy' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void clearLegacyPassword(cert)}
+                title="清除旧版可逆保存的密码，下次签名时重新输入"
+              >
+                清除旧密码
+              </Button>
+            ) : null}
             {!cert.isActive ? (
               <Button size="sm" variant="ghost" onClick={() => void setActive(cert)}>
                 设为默认
@@ -278,8 +301,10 @@ export function CertificatesPage(): React.JSX.Element {
           <span>
             {cert.requiresPassword
               ? cert.hasStoredPassword
-                ? '密码已安全保存'
-                : '密码未保存，签名时需输入'
+                ? '密码已写入系统安全存储'
+                : cert.passwordStorage === 'legacy'
+                  ? '旧版密码待迁移，建议重新输入'
+                  : '密码未保存，签名时需输入'
               : '无密码'}
           </span>
         </div>
@@ -305,8 +330,8 @@ export function CertificatesPage(): React.JSX.Element {
         <div>
           <div className="banner-title">证书保存在本机</div>
           <div className="banner-text">
-            p12、描述文件和加密后的密码都存放在应用数据目录中，不会上传到网络。密码使用系统安全存储（Keychain / DPAPI /
-            Secret Service）加密。
+            p12 与描述文件保存在应用数据目录。密码优先写入系统安全存储，不会写入应用数据文件；系统安全存储不可用时，
+            签名需要重新输入密码。
           </div>
         </div>
       </div>

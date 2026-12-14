@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Download,
@@ -21,7 +21,12 @@ import { DropZone } from '../components/DropZone'
 import { JobProgress } from '../components/JobProgress'
 import { Modal } from '../components/Modal'
 import { formatBytes, formatDateTime } from '../lib/format'
-import type { IosDevice, IpaInfo } from '@shared/types'
+import {
+  canBeginInstall,
+  installSelectionPath,
+  type InstallSelection
+} from '../lib/install-selection'
+import type { IosDevice } from '@shared/types'
 
 function connectionIcon(connection: IosDevice['connection']): React.ReactNode {
   if (connection === 'Network') return <Wifi size={13} />
@@ -50,11 +55,23 @@ export function DevicesPage(): React.JSX.Element {
   } = useStudio()
 
   const [installTarget, setInstallTarget] = useState<IosDevice | null>(null)
-  const [installIpaPath, setInstallIpaPath] = useState('')
-  const [installInfo, setInstallInfo] = useState<IpaInfo | null>(null)
-  const [installIpaLoading, setInstallIpaLoading] = useState(false)
+  const [installSelection, setInstallSelection] = useState<InstallSelection>({ status: 'empty' })
   const [installError, setInstallError] = useState<string | null>(null)
   const [installJobId, setInstallJobId] = useState<string | null>(null)
+  const [installSubmitting, setInstallSubmitting] = useState(false)
+  const installRequestId = useRef(0)
+  const installSubmittingRef = useRef(false)
+
+  const installInfo = installSelection.status === 'ready' ? installSelection.info : null
+  const installIpaLoading = installSelection.status === 'loading'
+  const installSelectionError =
+    installSelection.status === 'failed' ? installSelection.error : null
+  const installTargetOnline = Boolean(
+    installTarget &&
+      devices.some(
+        (device) => device.udid.toLowerCase() === installTarget.udid.toLowerCase()
+      )
+  )
 
   const usbmuxStatus = env?.items.find((item) => item.key === 'usbmux')
   const installJob =
@@ -73,39 +90,43 @@ export function DevicesPage(): React.JSX.Element {
   }, [pairing])
 
   const openInstall = (device: IosDevice): void => {
+    if (activeJob?.status === 'running') {
+      pushToast('warning', '当前有任务正在执行', '请等待任务完成或取消后再开始新的安装')
+      return
+    }
     setInstallTarget(device)
     setInstallError(null)
     setInstallJobId(null)
     const lastOutput = activeJob?.kind === 'sign' ? activeJob.result?.outputPath : undefined
-    if (lastOutput) {
-      setInstallIpaPath(lastOutput)
+    const currentPath = installSelectionPath(installSelection)
+    if (lastOutput && lastOutput !== currentPath) {
       void inspectInstallIpa(lastOutput)
-    } else if (installIpaPath) {
-      void inspectInstallIpa(installIpaPath)
-    } else {
-      setInstallInfo(null)
     }
   }
 
   const closeInstall = (): void => {
     if (installJob?.status === 'running') return
+    // A pending inspection must not populate the dialog after it was closed.
+    installRequestId.current += 1
+    if (installSelection.status === 'loading') setInstallSelection({ status: 'empty' })
     setInstallTarget(null)
     setInstallJobId(null)
     setInstallError(null)
   }
 
   const inspectInstallIpa = async (path: string): Promise<void> => {
-    setInstallIpaLoading(true)
+    const requestId = installRequestId.current + 1
+    installRequestId.current = requestId
+    setInstallSelection({ status: 'loading', requestId, path })
     setInstallError(null)
     try {
       const info = await window.studio.ipa.inspect(path)
-      setInstallInfo(info)
-      setInstallIpaPath(path)
+      if (installRequestId.current !== requestId) return
+      setInstallSelection({ status: 'ready', requestId, info })
     } catch (err) {
-      setInstallInfo(null)
-      setInstallError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setInstallIpaLoading(false)
+      if (installRequestId.current !== requestId) return
+      const error = err instanceof Error ? err.message : String(err)
+      setInstallSelection({ status: 'failed', requestId, path, error })
     }
   }
 
@@ -115,17 +136,45 @@ export function DevicesPage(): React.JSX.Element {
   }
 
   const beginInstall = async (): Promise<void> => {
-    if (!installTarget || !installIpaPath) {
-      setInstallError('请先选择要安装的 IPA')
+    if (!installTarget) {
+      setInstallError('请先选择目标设备')
       return
     }
-    const job = await startInstall({
-      ipaPath: installIpaPath,
-      udid: installTarget.udid,
-      connection: installTarget.connection,
-      productVersion: installTarget.productVersion
-    })
-    if (job) setInstallJobId(job.jobId)
+    const path = installSelectionPath(installSelection)
+    if (!path) {
+      setInstallError(
+        installSelectionError ?? '请先选择并成功解析要安装的 IPA'
+      )
+      return
+    }
+    if (installSubmittingRef.current || installJob?.status === 'running') return
+    const current = devices.find(
+      (device) => device.udid.toLowerCase() === installTarget.udid.toLowerCase()
+    )
+    if (!current) {
+      setInstallError('目标设备已断开，请刷新设备列表后重试')
+      return
+    }
+
+    installSubmittingRef.current = true
+    setInstallSubmitting(true)
+    setInstallError(null)
+    try {
+      const job = await startInstall({
+        ipaPath: path,
+        udid: current.udid,
+        connection: current.connection,
+        productVersion: current.productVersion
+      })
+      if (job) {
+        setInstallJobId(job.jobId)
+      } else {
+        setInstallError('安装任务启动失败')
+      }
+    } finally {
+      installSubmittingRef.current = false
+      setInstallSubmitting(false)
+    }
   }
 
   const handlePair = async (device: IosDevice): Promise<void> => {
@@ -322,6 +371,12 @@ export function DevicesPage(): React.JSX.Element {
                       size="sm"
                       icon={<Download size={15} />}
                       onClick={() => openInstall(device)}
+                      disabled={activeJob?.status === 'running'}
+                      title={
+                        activeJob?.status === 'running'
+                          ? '当前有任务正在执行'
+                          : '选择已签名的 IPA 安装到该设备'
+                      }
                     >
                       安装 IPA
                     </Button>
@@ -419,7 +474,9 @@ export function DevicesPage(): React.JSX.Element {
                 variant="primary"
                 icon={<Download size={16} />}
                 onClick={() => void beginInstall()}
-                disabled={!installIpaPath}
+                disabled={
+                  !canBeginInstall(installSelection, installTargetOnline, installSubmitting)
+                }
               >
                 {installJob ? '重新安装' : '开始安装'}
               </Button>
@@ -441,7 +498,9 @@ export function DevicesPage(): React.JSX.Element {
           <div className="install-form">
             <DropZone
               accept={['ipa']}
-              onPaths={(paths) => void inspectInstallIpa(paths[0])}
+              onPaths={(paths) => {
+                if (paths[0]) void inspectInstallIpa(paths[0])
+              }}
               onClick={() => void pickInstallIpa()}
               className="install-drop"
             >
@@ -480,10 +539,17 @@ export function DevicesPage(): React.JSX.Element {
               </Field>
             ) : null}
 
-            {installError ? (
+            {installTarget && !installTargetOnline ? (
               <div className="inline-warning">
                 <AlertTriangle size={14} />
-                {installError}
+                目标设备已断开，请刷新设备列表后重试。
+              </div>
+            ) : null}
+
+            {installSelectionError || installError ? (
+              <div className="inline-warning">
+                <AlertTriangle size={14} />
+                {installSelectionError ?? installError}
               </div>
             ) : (
               <div className="install-note">

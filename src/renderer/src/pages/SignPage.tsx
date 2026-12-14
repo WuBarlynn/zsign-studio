@@ -30,6 +30,7 @@ import {
   formatBytes,
   shortUdid
 } from '../lib/format'
+import { resolveVersionAndBuild } from '../lib/sign-version'
 
 export function SignPage(): React.JSX.Element {
   const {
@@ -126,8 +127,23 @@ export function SignPage(): React.JSX.Element {
       ),
     [deviceUdid, devices]
   )
+  const certPasswordAvailable = Boolean(
+    selectedCert &&
+      (selectedCert.hasStoredPassword || selectedCert.passwordStorage === 'legacy')
+  )
+
+  useEffect(() => {
+    setPassword('')
+  }, [certId])
 
   const busy = activeJob?.status === 'running'
+  const effective = resolveVersionAndBuild(
+    bundleVersion,
+    selectedIpa?.version ?? '',
+    selectedIpa?.build ?? ''
+  )
+  const effectiveVersion = effective.version
+  const effectiveBuild = effective.build
   const signJob =
     activeJob && (activeJob.kind === 'sign' || activeJob.kind === 'install') ? activeJob : null
   const installRequested =
@@ -151,8 +167,14 @@ export function SignPage(): React.JSX.Element {
       ) {
         warnings.push({ tone: 'warn', text: '证书 Team ID 与描述文件不一致，签名可能失败。' })
       }
-      if (selectedCert.requiresPassword && !selectedCert.hasStoredPassword && !password) {
+      if (selectedCert.requiresPassword && !certPasswordAvailable && password.length === 0) {
         warnings.push({ tone: 'warn', text: '该证书受密码保护，请填写证书密码。' })
+      }
+      if (selectedCert.passwordStorage === 'legacy') {
+        warnings.push({
+          tone: 'warn',
+          text: '检测到旧版可逆保存的密码，建议重新输入；签名时会尝试迁移到系统安全存储。'
+        })
       }
     }
   }
@@ -184,7 +206,7 @@ export function SignPage(): React.JSX.Element {
         setFormError('请选择签名证书，或切换到 Ad-hoc 模式')
         return
       }
-      if (selectedCert.requiresPassword && !selectedCert.hasStoredPassword && !password.trim()) {
+      if (selectedCert.requiresPassword && !certPasswordAvailable && password.length === 0) {
         setFormError('请输入证书密码')
         return
       }
@@ -208,7 +230,7 @@ export function SignPage(): React.JSX.Element {
       ipaPath: selectedIpa.path,
       outputPath,
       certId: mode === 'cert' ? selectedCert?.id : undefined,
-      password: mode === 'cert' ? password.trim() || undefined : undefined,
+      password: mode === 'cert' ? (password.length > 0 ? password : undefined) : undefined,
       adhoc: mode === 'adhoc',
       bundleId: bundleId.trim() || undefined,
       bundleName: bundleName.trim() || undefined,
@@ -521,21 +543,32 @@ export function SignPage(): React.JSX.Element {
                       <div className="readonly-box">{selectedCert.profile.name || '未命名描述文件'}</div>
                     </Field>
                   ) : null}
-                  {selectedCert && (selectedCert.requiresPassword || selectedCert.hasStoredPassword) ? (
+                  {selectedCert &&
+                  (selectedCert.requiresPassword ||
+                    selectedCert.hasStoredPassword ||
+                    selectedCert.passwordStorage === 'legacy') ? (
                     <Field
                       label="证书密码"
                       hint={
                         selectedCert.hasStoredPassword
-                          ? '密码已使用系统安全存储保存，留空即可'
-                          : '该 .p12 受密码保护'
+                          ? '密码已使用系统安全存储保存，留空即可；若系统存储被锁定会提示输入'
+                          : selectedCert.passwordStorage === 'legacy'
+                            ? '检测到旧版可逆保存的密码，建议重新输入；留空将尝试迁移'
+                            : '该 .p12 受密码保护'
                       }
-                      required={selectedCert.requiresPassword && !selectedCert.hasStoredPassword}
+                      required={selectedCert.requiresPassword && !certPasswordAvailable}
                     >
                       <input
                         className="input"
                         type="password"
                         value={password}
-                        placeholder={selectedCert.hasStoredPassword ? '••••••••（已保存）' : '输入证书密码'}
+                        placeholder={
+                          selectedCert.hasStoredPassword
+                            ? '••••••••（已保存）'
+                            : selectedCert.passwordStorage === 'legacy'
+                              ? '旧版密码待迁移，留空将尝试使用'
+                              : '输入证书密码'
+                        }
                         onChange={(event) => setPassword(event.target.value)}
                         autoComplete="off"
                       />
@@ -593,11 +626,14 @@ export function SignPage(): React.JSX.Element {
                   onChange={(event) => setBundleName(event.target.value)}
                 />
               </Field>
-              <Field label="版本号" hint="CFBundleShortVersionString">
+              <Field
+                label="版本号与 Build"
+                hint="会同时写入 CFBundleShortVersionString 和 CFBundleVersion"
+              >
                 <input
                   className="input"
                   value={bundleVersion}
-                  placeholder={selectedIpa.version}
+                  placeholder={selectedIpa.build !== selectedIpa.version ? `${selectedIpa.version} / Build ${selectedIpa.build}` : selectedIpa.version}
                   onChange={(event) => setBundleVersion(event.target.value)}
                 />
               </Field>
@@ -755,7 +791,11 @@ export function SignPage(): React.JSX.Element {
               </div>
               <div className="summary-row">
                 <span>版本</span>
-                <strong>{selectedIpa.version}</strong>
+                <strong>{effectiveVersion}</strong>
+              </div>
+              <div className="summary-row">
+                <span>Build</span>
+                <strong>{effectiveBuild}</strong>
               </div>
               <div className="summary-row">
                 <span>方式</span>

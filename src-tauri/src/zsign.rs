@@ -36,7 +36,11 @@ pub struct SignOptions {
     pub remove_extensions: bool,
     #[serde(default)]
     pub remove_watch: bool,
-    #[serde(default)]
+    #[serde(
+        default,
+        rename = "removeUISupportedDevices",
+        alias = "removeUiSupportedDevices"
+    )]
     pub remove_ui_supported_devices: bool,
     #[serde(default)]
     pub force: bool,
@@ -289,4 +293,69 @@ pub fn sign_ipa(
         output_size: metadata.len(),
         duration_ms: started.elapsed().as_millis() as u64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SignOptions;
+    use serde_json::{json, Value};
+
+    fn parse(extra: Value) -> SignOptions {
+        let mut value = json!({
+            "ipaPath": "fixture.ipa",
+            "outputPath": "result.ipa"
+        });
+        if let (Some(target), Some(source)) = (value.as_object_mut(), extra.as_object()) {
+            for (key, item) in source {
+                target.insert(key.clone(), item.clone());
+            }
+        }
+        serde_json::from_value(value).expect("renderer request must deserialize")
+    }
+
+    #[test]
+    fn accepts_renderer_remove_ui_supported_devices() {
+        let options = parse(json!({ "removeUISupportedDevices": true }));
+        assert!(options.remove_ui_supported_devices);
+    }
+
+    #[test]
+    fn accepts_legacy_remove_ui_supported_devices_spelling() {
+        let options = parse(json!({ "removeUiSupportedDevices": true }));
+        assert!(options.remove_ui_supported_devices);
+    }
+
+    #[test]
+    fn defaults_remove_ui_supported_devices_to_false() {
+        let options = parse(json!({}));
+        assert!(!options.remove_ui_supported_devices);
+        let explicit = parse(json!({ "removeUISupportedDevices": false }));
+        assert!(!explicit.remove_ui_supported_devices);
+    }
+
+    #[test]
+    fn accepts_all_boolean_options_from_renderer() {
+        let options = parse(json!({
+            "adhoc": true,
+            "enableDocuments": true,
+            "removeExtensions": true,
+            "removeWatch": true,
+            "removeUISupportedDevices": true,
+            "force": true,
+            "weakInject": true,
+            "injectExtensions": true,
+            "installAfterSign": true,
+            "keepTemp": true
+        }));
+        assert!(options.adhoc);
+        assert!(options.enable_documents);
+        assert!(options.remove_extensions);
+        assert!(options.remove_watch);
+        assert!(options.remove_ui_supported_devices);
+        assert!(options.force);
+        assert!(options.weak_inject);
+        assert!(options.inject_extensions);
+        assert!(options.install_after_sign);
+        assert!(options.keep_temp);
+    }
 }
