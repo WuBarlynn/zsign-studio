@@ -125,17 +125,6 @@ fn version_less(left: &str, right: &str) -> Option<bool> {
     Some(false)
 }
 
-fn app_id_matches(rule: &str, bundle_id: &str) -> bool {
-    let pattern = rule.split_once('.').map(|(_, rest)| rest).unwrap_or(rule);
-    if pattern == "*" {
-        return true;
-    }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        return bundle_id.starts_with(prefix.trim_end_matches('.'));
-    }
-    pattern == bundle_id
-}
-
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -361,34 +350,6 @@ fn evaluate(
                         None,
                     ));
                 }
-                match asset.profile.application_identifier.as_deref() {
-                    Some(rule) => {
-                        if !effective.bundle_id.is_empty()
-                            && effective.bundle_id != "未知"
-                            && !app_id_matches(rule, &effective.bundle_id)
-                        {
-                            issues.push(issue(
-                                "PROFILE_APP_ID_MISMATCH",
-                                "sign",
-                                "block",
-                                Some("bundleId"),
-                                format!(
-                                    "最终 Bundle ID {} 不在描述文件授权 {} 内",
-                                    effective.bundle_id, rule
-                                ),
-                                Some("chooseCert"),
-                            ));
-                        }
-                    }
-                    None => issues.push(issue(
-                        "PROFILE_APP_ID_UNKNOWN",
-                        "sign",
-                        "unknown",
-                        Some("bundleId"),
-                        "描述文件缺少应用标识，无法确认 Bundle ID 是否被授权",
-                        None,
-                    )),
-                }
                 if let (Some(cert_team), Some(profile_team)) =
                     (asset.team_id.as_deref(), asset.profile.team_id.as_deref())
                 {
@@ -561,7 +522,7 @@ pub fn validate_signing(app: &AppHandle, options: &SignOptions) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::{
-        app_id_matches, civil_from_days, parse_version, profile_device_status, version_less,
+        civil_from_days, parse_version, profile_device_status, version_less,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -574,15 +535,6 @@ mod tests {
         assert_eq!(version_less("16", "16.0"), Some(false));
         assert_eq!(version_less("unknown", "16.0"), None);
         assert_eq!(parse_version("16.4.1"), Some(vec![16, 4, 1]));
-    }
-
-    #[test]
-    fn matches_profile_application_identifier_rules() {
-        assert!(app_id_matches("ABCDE12345.com.example.app", "com.example.app"));
-        assert!(app_id_matches("ABCDE12345.com.example.*", "com.example.tool"));
-        assert!(app_id_matches("ABCDE12345.*", "com.anything.here"));
-        assert!(!app_id_matches("ABCDE12345.com.example.app", "com.example.other"));
-        assert!(!app_id_matches("ABCDE12345.com.example.*", "com.otherexample.tool"));
     }
 
     #[test]
