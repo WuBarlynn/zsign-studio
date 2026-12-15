@@ -13,7 +13,7 @@ const NAV: Array<{ route: Route; label: string }> = [
 ]
 
 export function TitleBar(): React.JSX.Element {
-  const { meta, route, setRoute, env } = useStudio()
+  const { meta, route, setRoute, env, loading } = useStudio()
   const isMac = meta?.platform === 'darwin'
   const [maximized, setMaximized] = useState(false)
 
@@ -58,10 +58,12 @@ export function TitleBar(): React.JSX.Element {
           >
             {env ? (
               <span className={envOk ? 'status-dot status-dot-ok' : 'status-dot status-dot-warn'} />
-            ) : (
+            ) : loading.env ? (
               <Spinner small />
+            ) : (
+              <span className="status-dot status-dot-warn" />
             )}
-            <span>{env ? (envOk ? '环境就绪' : '环境待检查') : '检测中'}</span>
+            <span>{env ? (envOk ? '环境就绪' : '环境待检查') : loading.env ? '检测中' : '环境待检查'}</span>
           </button>
         </div>
       </div>

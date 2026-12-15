@@ -688,8 +688,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }): Rea
       void refreshCerts()
       void refreshPairing()
       void refreshDevices(true)
+      void refreshEnv()
     })()
-  }, [pushToast, refreshCerts, refreshDevices, refreshPairing, setLoadingKey])
+  }, [pushToast, refreshCerts, refreshDevices, refreshEnv, refreshPairing, setLoadingKey])
 
   useEffect(() => {
     let disposed = false
