@@ -73,6 +73,14 @@ fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|err| truncate_error(&err.to_string()))
 }
 
+/// Explorer only treats `/select,<path>` as a selection when the path itself is
+/// quoted. Letting Rust quote the whole argument makes Explorer fall back to
+/// the user's Documents folder, so Windows gets a raw argument instead.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn explorer_select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
+}
+
 fn reveal_path(path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Err("路径不存在".to_string());
@@ -86,11 +94,13 @@ fn reveal_path(path: &Path) -> Result<(), String> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let status = if cfg!(target_os = "macos") {
-            Command::new("open").arg("-R").arg(path).status()
-        } else {
+        #[cfg(target_os = "macos")]
+        let status = Command::new("open").arg("-R").arg(path).status();
+        #[cfg(target_os = "windows")]
+        let status = {
+            use std::os::windows::process::CommandExt;
             Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
+                .raw_arg(explorer_select_arg(path))
                 .status()
         };
         return status
@@ -1007,6 +1017,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotes_the_windows_explorer_select_argument() {
+        let path = Path::new(r"C:\Users\me\My App\out\App signed.ipa");
+        assert_eq!(
+            explorer_select_arg(path),
+            "/select,\"C:\\Users\\me\\My App\\out\\App signed.ipa\""
+        );
+    }
 
     #[test]
     fn launch_queue_is_deduplicated_and_drained_once() {
