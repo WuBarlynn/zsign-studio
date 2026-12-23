@@ -484,6 +484,194 @@ fn apply_transports(devices: &mut [IosDevice], labels: &HashMap<String, Vec<Stri
     }
 }
 
+#[derive(Clone)]
+struct DeviceMetadata {
+    name: Option<String>,
+    device_class: Option<String>,
+    product_type: Option<String>,
+    product_version: Option<String>,
+    build_version: Option<String>,
+}
+
+fn parse_lockdown_info(stdout: &str) -> Option<DeviceMetadata> {
+    let parsed: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let text = |key: &str| {
+        parsed
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let metadata = DeviceMetadata {
+        name: text("DeviceName"),
+        device_class: text("DeviceClass"),
+        product_type: text("ProductType"),
+        product_version: text("ProductVersion"),
+        build_version: text("BuildVersion"),
+    };
+    if metadata.name.is_none() && metadata.product_type.is_none() {
+        return None;
+    }
+    Some(metadata)
+}
+
+struct MetadataCacheEntry {
+    at: Instant,
+    info: Option<DeviceMetadata>,
+}
+
+const METADATA_CACHE_TTL: Duration = Duration::from_secs(60);
+const METADATA_RETRY_TTL: Duration = Duration::from_secs(15);
+
+fn metadata_cache() -> &'static std::sync::Mutex<Option<HashMap<String, MetadataCacheEntry>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<HashMap<String, MetadataCacheEntry>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn udid_key(value: &str) -> String {
+    normalize_udid(value).replace('-', "")
+}
+
+fn cached_metadata(udid: &str) -> Option<Option<DeviceMetadata>> {
+    let guard = lock_or_recover(metadata_cache());
+    let entry = guard.as_ref()?.get(udid)?;
+    let ttl = if entry.info.is_some() {
+        METADATA_CACHE_TTL
+    } else {
+        METADATA_RETRY_TTL
+    };
+    if entry.at.elapsed() >= ttl {
+        return None;
+    }
+    Some(entry.info.clone())
+}
+
+fn store_metadata(udid: &str, info: Option<DeviceMetadata>) {
+    let mut guard = lock_or_recover(metadata_cache());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(udid.to_string(), MetadataCacheEntry { at: Instant::now(), info });
+}
+
+/// `usbmux list` 依赖 lockdownd 的值；在 Windows 上这一步经常失败，只留下 UDID。
+/// 已配对的情况下改用 `lockdown info` 补读名称、机型和系统版本。
+fn fetch_lockdown_metadata(app: &AppHandle, udid: &str) -> Option<DeviceMetadata> {
+    let result = run_backend(
+        app,
+        &[
+            "lockdown".to_string(),
+            "info".to_string(),
+            "--udid".to_string(),
+            udid.to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(15)),
+            ..Default::default()
+        },
+    )
+    .ok()?;
+    if result.code != 0 {
+        return None;
+    }
+    parse_lockdown_info(&result.stdout)
+}
+
+fn has_classic_pair_record(app: &AppHandle, udid: &str) -> bool {
+    let key = udid_key(udid);
+    if crate::pairing::list_pairing_records(app)
+        .iter()
+        .any(|record| record.kind == "classic" && udid_key(&record.udid) == key)
+    {
+        return true;
+    }
+    let plain = udid.replace('-', "");
+    let mut candidates = vec![
+        pairing_home_dir(app).join(format!("{udid}.plist")),
+        pairing_home_dir(app).join(format!("{plain}.plist")),
+    ];
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(program_data) = std::env::var_os("ALLUSERSPROFILE") {
+            let dir = PathBuf::from(program_data).join("Apple").join("Lockdown");
+            candidates.push(dir.join(format!("{udid}.plist")));
+            candidates.push(dir.join(format!("{plain}.plist")));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let profile = PathBuf::from(profile);
+            for base in ["Roaming", "Local"] {
+                let dir = profile
+                    .join("AppData")
+                    .join(base)
+                    .join("Apple Computer")
+                    .join("Lockdown");
+                candidates.push(dir.join(format!("{udid}.plist")));
+                candidates.push(dir.join(format!("{plain}.plist")));
+            }
+        }
+    }
+    candidates.iter().any(|path| path.exists())
+}
+
+fn apply_metadata(device: &mut IosDevice, info: &DeviceMetadata) {
+    if let Some(name) = &info.name {
+        device.name = name.clone();
+    }
+    if let Some(device_class) = &info.device_class {
+        device.device_class = device_class.clone();
+    }
+    if let Some(product_type) = &info.product_type {
+        device.product_type = product_type.clone();
+        device.model_name = device_marketing_name(product_type);
+    }
+    if let Some(version) = &info.product_version {
+        device.product_version = version.clone();
+    }
+    if let Some(build) = &info.build_version {
+        device.build_version = build.clone();
+    }
+    device.provisional = false;
+}
+
+fn fill_device_metadata(app: &AppHandle, devices: &mut [IosDevice]) {
+    for device in devices.iter_mut() {
+        if !device.provisional
+            && !device.product_type.is_empty()
+            && !device.product_version.is_empty()
+        {
+            continue;
+        }
+        // `lockdown info` reaches devices through usbmuxd; Bonjour-only entries
+        // (RemotePairing, iOS 17+) are not reachable that way.
+        if !device
+            .sources
+            .iter()
+            .any(|source| source == "usbmux" || source == "usbmux-simple")
+        {
+            continue;
+        }
+        let key = udid_key(&device.udid);
+        let info = match cached_metadata(&key) {
+            Some(info) => info,
+            None => {
+                // Autopair would pop a trust dialog from a background scan, so only
+                // query devices that already have a classic pair record.
+                if !has_classic_pair_record(app, &device.udid) {
+                    continue;
+                }
+                let fetched = fetch_lockdown_metadata(app, &device.udid);
+                store_metadata(&key, fetched.clone());
+                fetched
+            }
+        };
+        if let Some(info) = info {
+            apply_metadata(device, &info);
+        }
+    }
+}
+
 /// Windows 的 usbmuxd 在完整列表里常常不带 ConnectionType，导致界面只能显示
 /// “未知连接方式”。此时按 USB / Network 各取一次简单列表，用 UDID 反查通道。
 fn resolve_unknown_transports(app: &AppHandle, devices: &mut [IosDevice]) {
@@ -602,6 +790,7 @@ fn scan_devices(app: &AppHandle, full: bool) -> DeviceScan {
     }
 
     resolve_unknown_transports(app, &mut devices);
+    fill_device_metadata(app, &mut devices);
     finalize_devices(&mut devices);
     DeviceScan {
         devices,
@@ -1784,6 +1973,43 @@ mod tests {
 
         assert_eq!(devices[0].connection, "unknown");
         assert!(devices[0].channels.is_empty());
+    }
+
+    #[test]
+    fn parses_lockdown_info_metadata() {
+        let info = parse_lockdown_info(
+            r#"{"DeviceName":"Alice 的 iPhone","DeviceClass":"iPhone","ProductType":"iPhone16,1","ProductVersion":"18.5","BuildVersion":"22F76","UniqueDeviceID":"00008150-0001"}"#,
+        )
+        .expect("metadata");
+
+        assert_eq!(info.name.as_deref(), Some("Alice 的 iPhone"));
+        assert_eq!(info.device_class.as_deref(), Some("iPhone"));
+        assert_eq!(info.product_type.as_deref(), Some("iPhone16,1"));
+        assert_eq!(info.product_version.as_deref(), Some("18.5"));
+        assert_eq!(info.build_version.as_deref(), Some("22F76"));
+
+        assert!(parse_lockdown_info("").is_none());
+        assert!(parse_lockdown_info("not json").is_none());
+        assert!(parse_lockdown_info(r#"{"Result":"Success"}"#).is_none());
+    }
+
+    #[test]
+    fn fills_provisional_device_from_lockdown_info() {
+        let mut devices = vec![provisional_device("00008150-0001")];
+        let info = parse_lockdown_info(
+            r#"{"DeviceName":"Alice 的 iPhone","DeviceClass":"iPhone","ProductType":"iPhone16,1","ProductVersion":"18.5","BuildVersion":"22F76"}"#,
+        )
+        .expect("metadata");
+
+        apply_metadata(&mut devices[0], &info);
+        finalize_devices(&mut devices);
+
+        let device = &devices[0];
+        assert_eq!(device.name, "Alice 的 iPhone");
+        assert_eq!(device.model_name, "iPhone 15 Pro");
+        assert_eq!(device.product_version, "18.5");
+        assert_eq!(device.build_version, "22F76");
+        assert!(!device.provisional);
     }
 
     #[test]
