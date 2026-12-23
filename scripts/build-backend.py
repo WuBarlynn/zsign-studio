@@ -99,6 +99,11 @@ def main() -> int:
         "pymobiledevice3",
         "--collect-submodules",
         "apple_compress",
+        # pytun_pmd3 loads wintun.dll through ctypes at runtime, so PyInstaller's
+        # import analysis never sees it. Without --collect-all the Windows bundle
+        # crashes on every lockdown call with PyInstallerImportError.
+        "--collect-all",
+        "pytun_pmd3",
         "--distpath",
         str(DIST),
         "--workpath",
@@ -120,6 +125,10 @@ def main() -> int:
         shutil.rmtree(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source, destination)
+
+    wintun = destination / "_internal" / "pytun_pmd3" / "wintun" / "bin" / "amd64" / "wintun.dll"
+    if not wintun.exists():
+        raise SystemExit(f"backend is missing {wintun}; pytun_pmd3 data was not collected")
 
     executable = destination / ("pymobiledevice3.exe" if os.name == "nt" else "pymobiledevice3")
     if os.name != "nt":
