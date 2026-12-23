@@ -44,6 +44,14 @@ fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| text.contains(needle))
 }
 
+/// Apple's usbmuxd refuses to overwrite a stale host record on Windows
+/// (SavePairRecord usually reports 183 / ERROR_ALREADY_EXISTS), leaving the
+/// device stuck in a trust loop until the record is removed.
+pub fn is_pair_record_conflict(raw: &str) -> bool {
+    let text = raw.to_ascii_lowercase();
+    text.contains("savepairrecord") || text.contains("save pair record")
+}
+
 /// Keep the most diagnostic line instead of a multi-line Python traceback.
 pub fn summarize_install_error(raw: &str) -> String {
     let lines: Vec<&str> = raw
@@ -142,6 +150,8 @@ pub fn classify_install_error(raw: &str, timed_out: bool) -> InstallFailureDetai
         ],
     ) {
         InstallErrorKind::Locked
+    } else if is_pair_record_conflict(&text) {
+        InstallErrorKind::Untrusted
     } else if contains_any(
         &text,
         &[
@@ -227,7 +237,11 @@ pub fn install_error_advice(kind: InstallErrorKind, network: bool) -> &'static s
         }
         InstallErrorKind::Locked => "请解锁设备并保持屏幕常亮，然后重试安装。",
         InstallErrorKind::Untrusted => {
-            "设备尚未信任本机。请解锁设备并在“信任此电脑”弹窗中确认，或重新配对后重试。"
+            if cfg!(target_os = "windows") {
+                "设备尚未信任本机。请解锁设备并在“信任此电脑”弹窗中确认；若反复提示，请删除 C:\\ProgramData\\Apple\\Lockdown 中该设备的 plist 后重新配对。"
+            } else {
+                "设备尚未信任本机。请解锁设备并在“信任此电脑”弹窗中确认，或重新配对后重试。"
+            }
         }
         InstallErrorKind::Unknown => {
             if network {
@@ -262,6 +276,19 @@ mod tests {
         );
         assert_eq!(detail.kind, InstallErrorKind::Incompatible);
         assert!(!detail.kind.retry_next());
+    }
+
+    #[test]
+    fn treats_pair_record_conflicts_as_untrusted() {
+        let detail = classify_install_error(
+            "ERROR usbmuxd rejected the SavePairRecord request: {'MessageType': 'Result', 'Number': 183}",
+            false,
+        );
+        assert_eq!(detail.kind, InstallErrorKind::Untrusted);
+        assert!(!detail.kind.retry_next());
+        assert!(detail.summary.contains("SavePairRecord"));
+        assert!(is_pair_record_conflict("SavePairRecord"));
+        assert!(!is_pair_record_conflict("device disconnected"));
     }
 
     #[test]

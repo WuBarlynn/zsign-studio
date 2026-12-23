@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
-use crate::exec::{run_command, tail_lines, LineHandler, RunOptions, Stream};
+use crate::exec::{run_command, tail_lines, LineHandler, RunOptions, RunResult, Stream};
 use crate::install_error::{
-    classify_install_error, install_error_advice, InstallErrorKind,
+    classify_install_error, install_error_advice, is_pair_record_conflict, InstallErrorKind,
 };
 use crate::jobs::Job;
 use crate::paths::{pairing_home_dir, temp_root_dir};
@@ -698,6 +698,132 @@ fn friendly_pair_error(raw: &str) -> String {
     }
 }
 
+/// Windows keeps the host record under Apple's shared Lockdown folder and the
+/// Apple Mobile Device Service refuses to overwrite it (SavePairRecord reports
+/// 183 / ERROR_ALREADY_EXISTS). Removing the record forces a clean pairing
+/// attempt instead of the endless trust loop.
+#[cfg(target_os = "windows")]
+fn clear_stale_pair_records(app: &AppHandle, udid: &str) -> Result<usize, String> {
+    let mut files = Vec::new();
+    let program_data = std::env::var_os("ALLUSERSPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"));
+    files.push(
+        program_data
+            .join("Apple")
+            .join("Lockdown")
+            .join(format!("{udid}.plist")),
+    );
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let profile = PathBuf::from(profile);
+        for base in ["Roaming", "Local"] {
+            files.push(
+                profile
+                    .join("AppData")
+                    .join(base)
+                    .join("Apple Computer")
+                    .join("Lockdown")
+                    .join(format!("{udid}.plist")),
+            );
+        }
+    }
+    files.push(pairing_home_dir(app).join(format!("{udid}.plist")));
+
+    let mut removed = 0;
+    let mut failures = Vec::new();
+    for file in files {
+        if !file.exists() {
+            continue;
+        }
+        if let Ok(metadata) = fs::metadata(&file) {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(&file, permissions);
+            }
+        }
+        match fs::remove_file(&file) {
+            Ok(()) => removed += 1,
+            Err(err) => failures.push(format!("{}（{err}）", file.display())),
+        }
+    }
+    if removed > 0 || failures.is_empty() {
+        Ok(removed)
+    } else {
+        Err(failures.join("；"))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn clear_stale_pair_records(_app: &AppHandle, _udid: &str) -> Result<usize, String> {
+    Ok(0)
+}
+
+fn run_pair_attempt(app: &AppHandle, udid: &str, job: &Arc<Job>) -> Result<RunResult, String> {
+    run_backend(
+        app,
+        &[
+            "lockdown".to_string(),
+            "pair".to_string(),
+            "--udid".to_string(),
+            udid.to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(180)),
+            cancel: Some(job.cancel_flag()),
+            on_line: Some(job_line_handler(job)),
+        },
+    )
+}
+
+fn pair_failure_text(result: &RunResult) -> String {
+    tail_lines(
+        if result.stderr.trim().is_empty() {
+            &result.stdout
+        } else {
+            &result.stderr
+        },
+        10,
+    )
+}
+
+fn pair_record_works(app: &AppHandle, udid: &str) -> bool {
+    match run_backend(
+        app,
+        &[
+            "lockdown".to_string(),
+            "info".to_string(),
+            "--udid".to_string(),
+            udid.to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(30)),
+            ..Default::default()
+        },
+    ) {
+        Ok(result) if result.code == 0 => true,
+        Ok(result) => {
+            let raw = tail_lines(
+                if result.stderr.trim().is_empty() {
+                    &result.stdout
+                } else {
+                    &result.stderr
+                },
+                6,
+            );
+            let lower = raw.to_ascii_lowercase();
+            !is_pair_record_conflict(&raw)
+                && !lower.contains("pairing")
+                && !lower.contains("pair record")
+                && !lower.contains("invalid host id")
+                && !lower.contains("not paired")
+                && !lower.contains("trust")
+        }
+        // A backend hiccup is not proof that the record is broken.
+        Err(_) => true,
+    }
+}
+
 pub fn pair_device(
     app: &AppHandle,
     udid: &str,
@@ -714,28 +840,47 @@ pub fn pair_device(
     let existing = probe_pair_record(app, udid, job);
     if let Some(path) = existing.path {
         let _ = fs::remove_file(path);
-        job.log("本机已有该设备的配对记录，无需重新配对。", "system");
-        return Ok(());
+        if pair_record_works(app, udid) {
+            job.log("本机已有该设备的配对记录，无需重新配对。", "system");
+            return Ok(());
+        }
+        job.log(
+            "现有配对记录无法建立会话，正在清理并重新配对。",
+            "system",
+        );
+        if let Ok(removed) = clear_stale_pair_records(app, udid) {
+            if removed > 0 {
+                job.log(
+                    &format!("已清理 {removed} 个过期的配对记录文件。"),
+                    "system",
+                );
+            }
+        }
     }
 
     job.log(
         "设备尚未配对，开始配对。请解锁设备，并在弹窗中点击“信任此电脑”。",
         "system",
     );
-    let result = run_backend(
-        app,
-        &[
-            "lockdown".to_string(),
-            "pair".to_string(),
-            "--udid".to_string(),
-            udid.to_string(),
-        ],
-        RunOptions {
-            timeout: Some(Duration::from_secs(180)),
-            cancel: Some(job.cancel_flag()),
-            on_line: Some(job_line_handler(job)),
-        },
-    )?;
+    let mut result = run_pair_attempt(app, udid, job)?;
+    if result.code != 0 && !result.canceled {
+        let raw = pair_failure_text(&result);
+        if is_pair_record_conflict(&raw) {
+            match clear_stale_pair_records(app, udid) {
+                Ok(removed) if removed > 0 => {
+                    job.log(
+                        &format!(
+                            "检测到过期的配对记录，已清理 {removed} 个文件；请重新在设备上点击“信任此电脑”。"
+                        ),
+                        "system",
+                    );
+                    result = run_pair_attempt(app, udid, job)?;
+                }
+                Ok(_) => {}
+                Err(err) => job.log(&format!("清理过期配对记录失败：{err}"), "stderr"),
+            }
+        }
+    }
 
     if result.canceled {
         return Err("配对已取消".to_string());
@@ -752,15 +897,7 @@ pub fn pair_device(
             job.log("配对记录已生成，按配对成功处理。", "system");
             return Ok(());
         }
-        let raw = tail_lines(
-            if result.stderr.trim().is_empty() {
-                &result.stdout
-            } else {
-                &result.stderr
-            },
-            10,
-        );
-        return Err(friendly_pair_error(&raw));
+        return Err(friendly_pair_error(&pair_failure_text(&result)));
     }
     Ok(())
 }
@@ -982,6 +1119,7 @@ pub fn export_pair_record(
     Ok(())
 }
 
+#[derive(Clone)]
 struct InstallAttempt {
     label: String,
     flags: Vec<String>,
@@ -1102,11 +1240,13 @@ pub fn install_package(
             attempts: Vec::new(),
         });
     }
-    let attempts = install_attempts(connection, ipa_path, udid);
-    let total = attempts.len();
+    let mut queue: std::collections::VecDeque<InstallAttempt> =
+        install_attempts(connection, ipa_path, udid).into();
+    let mut total = queue.len();
     let mut records: Vec<InstallAttemptInfo> = Vec::new();
     let mut last_kind = InstallErrorKind::Unknown;
     let mut last_summary = String::new();
+    let mut pair_repaired = false;
     let started = std::time::Instant::now();
 
     job.log(
@@ -1114,7 +1254,9 @@ pub fn install_package(
         "system",
     );
 
-    for (index, attempt) in attempts.iter().enumerate() {
+    let mut index = 0usize;
+    while let Some(attempt) = queue.pop_front() {
+        index += 1;
         if job.is_canceled() {
             return Err(install_failure(
                 InstallErrorKind::Canceled,
@@ -1129,7 +1271,7 @@ pub fn install_package(
         job.log(
             &format!(
                 "第 {}/{total} 次尝试：{}{extra}（已用 {} 秒）",
-                index + 1,
+                index,
                 attempt.label,
                 started.elapsed().as_secs()
             ),
@@ -1211,6 +1353,31 @@ pub fn install_package(
             },
             10,
         );
+        if !pair_repaired && is_pair_record_conflict(&raw) {
+            match clear_stale_pair_records(app, udid) {
+                Ok(removed) if removed > 0 => {
+                    pair_repaired = true;
+                    total += 1;
+                    job.log(
+                        &format!(
+                            "检测到过期的配对记录，已清理 {removed} 个文件；正在重试本通道，请重新在设备上点击“信任此电脑”。"
+                        ),
+                        "system",
+                    );
+                    records.push(InstallAttemptInfo {
+                        label: attempt.label.clone(),
+                        ok: false,
+                        kind: Some(InstallErrorKind::Untrusted.as_str().to_string()),
+                        summary: Some("配对记录冲突，已清理并重试".to_string()),
+                        elapsed_ms: attempt_started.elapsed().as_millis() as u64,
+                    });
+                    queue.push_front(attempt);
+                    continue;
+                }
+                Ok(_) => {}
+                Err(err) => job.log(&format!("清理过期配对记录失败：{err}"), "stderr"),
+            }
+        }
         let detail = classify_install_error(&raw, result.timed_out);
         let summary = if result.timed_out {
             format!("安装超时（{}）", attempt.label)

@@ -73,12 +73,62 @@ fn open_path(path: &Path) -> Result<(), String> {
         .map_err(|err| truncate_error(&err.to_string()))
 }
 
-/// Explorer only treats `/select,<path>` as a selection when the path itself is
-/// quoted. Letting Rust quote the whole argument makes Explorer fall back to
-/// the user's Documents folder, so Windows gets a raw argument instead.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn explorer_select_arg(path: &Path) -> String {
-    format!("/select,\"{}\"", path.display())
+/// Opens Explorer with the file selected. The Shell API avoids the command-line
+/// quoting pitfalls that made Explorer fall back to the user's Documents folder.
+#[cfg(target_os = "windows")]
+fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    let target = path.to_path_buf();
+    std::thread::spawn(move || reveal_in_sta_thread(&target))
+        .join()
+        .map_err(|_| "打开资源管理器时线程异常退出".to_string())?
+}
+
+/// `SHOpenFolderAndSelectItems` expects a single-threaded apartment, so the
+/// call runs on a dedicated thread with its own COM initialization.
+#[cfg(target_os = "windows")]
+fn reveal_in_sta_thread(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let initialized = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) >= 0;
+        let mut pidl = std::ptr::null_mut();
+        let parsed = SHParseDisplayName(
+            wide.as_ptr(),
+            std::ptr::null_mut(),
+            &mut pidl,
+            0,
+            std::ptr::null_mut(),
+        );
+        let opened = if parsed >= 0 {
+            SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0)
+        } else {
+            parsed
+        };
+        if !pidl.is_null() {
+            ILFree(pidl);
+        }
+        if initialized {
+            CoUninitialize();
+        }
+        if parsed < 0 {
+            return Err(format!("无法定位文件（0x{:08X}）", parsed as u32));
+        }
+        if opened < 0 {
+            return Err(format!("无法打开资源管理器（0x{:08X}）", opened as u32));
+        }
+    }
+    Ok(())
 }
 
 fn reveal_path(path: &Path) -> Result<(), String> {
@@ -92,20 +142,18 @@ fn reveal_path(path: &Path) -> Result<(), String> {
     {
         return open_path(path.parent().unwrap_or(path));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        #[cfg(target_os = "macos")]
-        let status = Command::new("open").arg("-R").arg(path).status();
-        #[cfg(target_os = "windows")]
-        let status = {
-            use std::os::windows::process::CommandExt;
-            Command::new("explorer")
-                .raw_arg(explorer_select_arg(path))
-                .status()
-        };
-        return status
+        return Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .status()
             .map(|_| ())
             .map_err(|err| truncate_error(&err.to_string()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return reveal_in_file_manager(path);
     }
 }
 
@@ -1017,15 +1065,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quotes_the_windows_explorer_select_argument() {
-        let path = Path::new(r"C:\Users\me\My App\out\App signed.ipa");
-        assert_eq!(
-            explorer_select_arg(path),
-            "/select,\"C:\\Users\\me\\My App\\out\\App signed.ipa\""
-        );
-    }
 
     #[test]
     fn launch_queue_is_deduplicated_and_drained_once() {
