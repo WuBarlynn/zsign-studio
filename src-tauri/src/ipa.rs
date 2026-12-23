@@ -663,6 +663,71 @@ pub fn suggest_output_path(app: &AppHandle, ipa_path: &str, app_name: Option<&st
     candidate.display().to_string()
 }
 
+/// macOS archive tools often leave AppleDouble metadata such as
+/// `Payload/._App.app` or `__MACOSX/...` in an IPA. iOS treats those entries
+/// as app bundles and fails installation with IXErrorDomain 10
+/// ("Failed to create CFBundle ... File not found").
+pub fn is_apple_double(name: &str) -> bool {
+    name.split('/').any(|part| part.starts_with("._"))
+        || name.split('/').any(|part| part == "__MACOSX")
+}
+
+pub fn has_apple_double_entries(source: &Path) -> Result<bool, String> {
+    let file = File::open(source).map_err(|_| "无法读取 IPA，文件可能已损坏".to_string())?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|_| "IPA 不是有效的 ZIP 归档".to_string())?;
+    for index in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(index) {
+            if is_apple_double(entry.name()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Rewrites the IPA without AppleDouble entries. Compression methods and unix
+/// permissions are preserved so the app bundle itself stays untouched.
+pub fn strip_apple_double_entries(source: &Path, destination: &Path) -> Result<bool, String> {
+    let file = File::open(source).map_err(|_| "无法读取 IPA，文件可能已损坏".to_string())?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|_| "IPA 不是有效的 ZIP 归档".to_string())?;
+    let output =
+        File::create(destination).map_err(|err| format!("无法创建临时 IPA：{err}"))?;
+    let mut writer = zip::ZipWriter::new(output);
+    let mut stripped = false;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|_| "无法读取 IPA 归档条目".to_string())?;
+        let name = entry.name().to_string();
+        if is_apple_double(&name) {
+            stripped = true;
+            continue;
+        }
+        let mut options = zip::write::SimpleFileOptions::default()
+            .compression_method(entry.compression());
+        if let Some(mode) = entry.unix_mode() {
+            options = options.unix_permissions(mode);
+        }
+        if entry.is_dir() {
+            writer
+                .add_directory(name, options)
+                .map_err(|err| format!("写入临时 IPA 失败：{err}"))?;
+        } else {
+            writer
+                .start_file(name, options)
+                .map_err(|err| format!("写入临时 IPA 失败：{err}"))?;
+            std::io::copy(&mut entry, &mut writer)
+                .map_err(|err| format!("写入临时 IPA 失败：{err}"))?;
+        }
+    }
+    writer
+        .finish()
+        .map_err(|err| format!("完成临时 IPA 失败：{err}"))?;
+    Ok(stripped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -687,6 +752,40 @@ mod tests {
                 icon_data_url: None,
             },
         }
+    }
+
+    #[test]
+    fn recognizes_apple_double_entries() {
+        assert!(is_apple_double("Payload/._Runner.app"));
+        assert!(is_apple_double("Payload/App.app/._Info.plist"));
+        assert!(is_apple_double("__MACOSX/._Runner.app"));
+        assert!(is_apple_double("__MACOSX/Payload/._Runner.app"));
+        assert!(!is_apple_double("Payload/Runner.app/Info.plist"));
+    }
+
+    #[test]
+    fn strips_apple_double_entries_from_an_ipa() {
+        let dir = std::env::temp_dir().join(format!("zsign-ipa-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.ipa");
+        {
+            let mut writer = zip::ZipWriter::new(File::create(&source).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, body) in [
+                ("Payload/Runner.app/Info.plist", &b"plist"[..]),
+                ("Payload/._Runner.app", &b"junk"[..]),
+                ("__MACOSX/._Runner.app", &b"junk"[..]),
+            ] {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(body).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        assert!(has_apple_double_entries(&source).unwrap());
+        let target = dir.join("clean.ipa");
+        assert!(strip_apple_double_entries(&source, &target).unwrap());
+        assert!(!has_apple_double_entries(&target).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

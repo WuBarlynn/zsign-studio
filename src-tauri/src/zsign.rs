@@ -348,6 +348,27 @@ pub fn sign_ipa(
     let temp_dir = temp_root_dir(app).join(format!("sign-{}", job.id));
     fs::create_dir_all(&temp_dir).map_err(|err| err.to_string())?;
 
+    // AppleDouble entries make the device installer treat `Payload/._App.app`
+    // as an app bundle and fail with IXErrorDomain 10.
+    let mut signing_input = input_path.clone();
+    match crate::ipa::has_apple_double_entries(&input_path) {
+        Ok(true) => {
+            let cleaned = temp_dir.join("input-clean.ipa");
+            match crate::ipa::strip_apple_double_entries(&input_path, &cleaned) {
+                Ok(_) => {
+                    job.log(
+                        "已移除 IPA 中的 macOS 元数据（Payload/._*.app），避免安装时报 IXErrorDomain 10。",
+                        "system",
+                    );
+                    signing_input = cleaned;
+                }
+                Err(err) => job.log(&format!("清理 IPA 元数据失败，将使用原文件：{err}"), "stderr"),
+            }
+        }
+        Ok(false) => {}
+        Err(err) => job.log(&format!("无法检查 IPA 元数据：{err}"), "stderr"),
+    }
+
     let mut args: Vec<String> = Vec::new();
     let mut signing_credentials: Option<(String, String)> = None;
     if options.adhoc {
@@ -425,7 +446,7 @@ pub fn sign_ipa(
     args.push(temp_dir.display().to_string());
     args.push("-o".to_string());
     args.push(temp_output.display().to_string());
-    args.push(input_path.display().to_string());
+    args.push(signing_input.display().to_string());
 
     job.stage("signing");
     log_command(job, &args);

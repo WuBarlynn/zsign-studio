@@ -1,9 +1,10 @@
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 use crate::exec::{run_command, tail_lines, LineHandler, RunOptions, RunResult, Stream};
@@ -372,6 +373,7 @@ fn push_device(devices: &mut Vec<IosDevice>, device: IosDevice) {
 
 fn finalize_devices(devices: &mut Vec<IosDevice>) {
     for device in devices.iter_mut() {
+        device.channels.retain(|channel| channel != "unknown");
         device.channels.sort_by_key(|channel| connection_rank(channel));
         device.channels.dedup();
         device.connection = device
@@ -405,6 +407,118 @@ fn provisional_device(udid: &str) -> IosDevice {
         last_seen_at: now_ms(),
         provisional: true,
     }
+}
+
+fn parse_simple_udids(stdout: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(stdout.trim())
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn simple_udids(app: &AppHandle, transport: &str) -> Vec<String> {
+    let result = run_backend(
+        app,
+        &[
+            "usbmux".to_string(),
+            "list".to_string(),
+            "--simple".to_string(),
+            transport.to_string(),
+        ],
+        RunOptions {
+            timeout: Some(Duration::from_secs(20)),
+            ..Default::default()
+        },
+    );
+    match result {
+        Ok(result) if result.code == 0 => parse_simple_udids(&result.stdout),
+        _ => Vec::new(),
+    }
+}
+
+struct TransportCacheEntry {
+    at: Instant,
+    labels: HashMap<String, Vec<String>>,
+}
+
+const TRANSPORT_CACHE_TTL: Duration = Duration::from_secs(20);
+
+fn transport_cache() -> &'static std::sync::Mutex<Option<TransportCacheEntry>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<TransportCacheEntry>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn cached_transports(unknown: &[String]) -> Option<HashMap<String, Vec<String>>> {
+    let guard = lock_or_recover(transport_cache());
+    let entry = guard.as_ref()?;
+    if entry.at.elapsed() >= TRANSPORT_CACHE_TTL {
+        return None;
+    }
+    if unknown
+        .iter()
+        .any(|udid| !entry.labels.contains_key(udid))
+    {
+        return None;
+    }
+    Some(entry.labels.clone())
+}
+
+fn apply_transports(devices: &mut [IosDevice], labels: &HashMap<String, Vec<String>>) {
+    for device in devices
+        .iter_mut()
+        .filter(|device| device.connection == "unknown")
+    {
+        if let Some(found) = labels.get(&normalize_udid(&device.udid)) {
+            for label in found {
+                push_label(&mut device.channels, label);
+            }
+        }
+    }
+}
+
+/// Windows 的 usbmuxd 在完整列表里常常不带 ConnectionType，导致界面只能显示
+/// “未知连接方式”。此时按 USB / Network 各取一次简单列表，用 UDID 反查通道。
+fn resolve_unknown_transports(app: &AppHandle, devices: &mut [IosDevice]) {
+    let unknown: Vec<String> = devices
+        .iter()
+        .filter(|device| device.connection == "unknown")
+        .map(|device| normalize_udid(&device.udid))
+        .collect();
+    if unknown.is_empty() {
+        return;
+    }
+    let labels = match cached_transports(&unknown) {
+        Some(labels) => labels,
+        None => {
+            let mut labels: HashMap<String, Vec<String>> = HashMap::new();
+            for udid in simple_udids(app, "--usb") {
+                labels
+                    .entry(normalize_udid(&udid))
+                    .or_default()
+                    .push("USB".to_string());
+            }
+            for udid in simple_udids(app, "--network") {
+                labels
+                    .entry(normalize_udid(&udid))
+                    .or_default()
+                    .push("Network".to_string());
+            }
+            *lock_or_recover(transport_cache()) = Some(TransportCacheEntry {
+                at: Instant::now(),
+                labels: labels.clone(),
+            });
+            labels
+        }
+    };
+    apply_transports(devices, &labels);
 }
 
 fn scan_devices(app: &AppHandle, full: bool) -> DeviceScan {
@@ -487,6 +601,7 @@ fn scan_devices(app: &AppHandle, full: bool) -> DeviceScan {
         }
     }
 
+    resolve_unknown_transports(app, &mut devices);
     finalize_devices(&mut devices);
     DeviceScan {
         devices,
@@ -1125,6 +1240,15 @@ struct InstallAttempt {
     flags: Vec<String>,
 }
 
+/// Removes a sanitized temporary IPA when the install attempt finishes.
+struct TempPath(PathBuf);
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 fn install_attempts(connection: &str, ipa_path: &str, udid: &str) -> Vec<InstallAttempt> {
     let base = vec![
         "apps".to_string(),
@@ -1240,8 +1364,30 @@ pub fn install_package(
             attempts: Vec::new(),
         });
     }
+    let mut _cleaned_ipa: Option<TempPath> = None;
+    let mut install_source = ipa_path.to_string();
+    match crate::ipa::has_apple_double_entries(Path::new(ipa_path)) {
+        Ok(true) => {
+            let temp = temp_root_dir(app).join(format!("install-{}-clean.ipa", job.id));
+            match crate::ipa::strip_apple_double_entries(Path::new(ipa_path), &temp) {
+                Ok(_) => {
+                    job.log(
+                        "已移除 IPA 中的 macOS 元数据（Payload/._*.app），避免安装时报 IXErrorDomain 10。",
+                        "system",
+                    );
+                    install_source = temp.display().to_string();
+                    _cleaned_ipa = Some(TempPath(temp));
+                }
+                Err(err) => {
+                    job.log(&format!("清理 IPA 元数据失败，将尝试安装原文件：{err}"), "stderr")
+                }
+            }
+        }
+        Ok(false) => {}
+        Err(err) => job.log(&format!("无法检查 IPA 元数据：{err}"), "stderr"),
+    }
     let mut queue: std::collections::VecDeque<InstallAttempt> =
-        install_attempts(connection, ipa_path, udid).into();
+        install_attempts(connection, &install_source, udid).into();
     let mut total = queue.len();
     let mut records: Vec<InstallAttemptInfo> = Vec::new();
     let mut last_kind = InstallErrorKind::Unknown;
@@ -1587,6 +1733,57 @@ mod tests {
         let order: Vec<&str> = devices.iter().map(|item| item.udid.as_str()).collect();
         assert_eq!(order, vec!["usb-1", "wifi-1", "unknown-1"]);
         assert_eq!(devices[2].connection, "unknown");
+    }
+
+    #[test]
+    fn parses_simple_udid_listings() {
+        assert_eq!(
+            parse_simple_udids(r#"["00008110-0001","00008110-0002"]"#),
+            vec!["00008110-0001", "00008110-0002"]
+        );
+        assert!(parse_simple_udids("").is_empty());
+        assert!(parse_simple_udids("not json").is_empty());
+        assert!(parse_simple_udids(r#"{"Identifier":"x"}"#).is_empty());
+    }
+
+    #[test]
+    fn resolves_unknown_transport_from_simple_listings() {
+        let mut devices = vec![
+            provisional_device("00008110-0001"),
+            provisional_device("00008110-0002"),
+        ];
+        let mut labels: HashMap<String, Vec<String>> = HashMap::new();
+        labels.insert("00008110-0001".to_string(), vec!["USB".to_string()]);
+        labels.insert(
+            "00008110-0002".to_string(),
+            vec!["USB".to_string(), "Network".to_string()],
+        );
+
+        apply_transports(&mut devices, &labels);
+        finalize_devices(&mut devices);
+
+        let usb = devices
+            .iter()
+            .find(|device| device.udid == "00008110-0001")
+            .expect("usb device");
+        assert_eq!(usb.connection, "USB");
+        assert_eq!(usb.channels, vec!["USB"]);
+        let both = devices
+            .iter()
+            .find(|device| device.udid == "00008110-0002")
+            .expect("dual transport device");
+        assert_eq!(both.connection, "USB");
+        assert_eq!(both.channels, vec!["USB", "Network"]);
+    }
+
+    #[test]
+    fn leaves_transport_unknown_without_matching_probe() {
+        let mut devices = vec![provisional_device("00008110-0003")];
+        apply_transports(&mut devices, &HashMap::new());
+        finalize_devices(&mut devices);
+
+        assert_eq!(devices[0].connection, "unknown");
+        assert!(devices[0].channels.is_empty());
     }
 
     #[test]
