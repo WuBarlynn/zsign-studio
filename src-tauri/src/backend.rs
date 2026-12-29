@@ -522,7 +522,7 @@ struct MetadataCacheEntry {
 }
 
 const METADATA_CACHE_TTL: Duration = Duration::from_secs(60);
-const METADATA_RETRY_TTL: Duration = Duration::from_secs(15);
+const METADATA_RETRY_TTL: Duration = Duration::from_secs(60);
 
 fn metadata_cache() -> &'static std::sync::Mutex<Option<HashMap<String, MetadataCacheEntry>>> {
     static CACHE: std::sync::OnceLock<
@@ -568,7 +568,7 @@ fn fetch_lockdown_metadata(app: &AppHandle, udid: &str) -> Option<DeviceMetadata
             udid.to_string(),
         ],
         RunOptions {
-            timeout: Some(Duration::from_secs(15)),
+            timeout: Some(Duration::from_secs(30)),
             ..Default::default()
         },
     )
@@ -577,42 +577,6 @@ fn fetch_lockdown_metadata(app: &AppHandle, udid: &str) -> Option<DeviceMetadata
         return None;
     }
     parse_lockdown_info(&result.stdout)
-}
-
-fn has_classic_pair_record(app: &AppHandle, udid: &str) -> bool {
-    let key = udid_key(udid);
-    if crate::pairing::list_pairing_records(app)
-        .iter()
-        .any(|record| record.kind == "classic" && udid_key(&record.udid) == key)
-    {
-        return true;
-    }
-    let plain = udid.replace('-', "");
-    let mut candidates = vec![
-        pairing_home_dir(app).join(format!("{udid}.plist")),
-        pairing_home_dir(app).join(format!("{plain}.plist")),
-    ];
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(program_data) = std::env::var_os("ALLUSERSPROFILE") {
-            let dir = PathBuf::from(program_data).join("Apple").join("Lockdown");
-            candidates.push(dir.join(format!("{udid}.plist")));
-            candidates.push(dir.join(format!("{plain}.plist")));
-        }
-        if let Some(profile) = std::env::var_os("USERPROFILE") {
-            let profile = PathBuf::from(profile);
-            for base in ["Roaming", "Local"] {
-                let dir = profile
-                    .join("AppData")
-                    .join(base)
-                    .join("Apple Computer")
-                    .join("Lockdown");
-                candidates.push(dir.join(format!("{udid}.plist")));
-                candidates.push(dir.join(format!("{plain}.plist")));
-            }
-        }
-    }
-    candidates.iter().any(|path| path.exists())
 }
 
 fn apply_metadata(device: &mut IosDevice, info: &DeviceMetadata) {
@@ -637,10 +601,11 @@ fn apply_metadata(device: &mut IosDevice, info: &DeviceMetadata) {
 
 fn fill_device_metadata(app: &AppHandle, devices: &mut [IosDevice]) {
     for device in devices.iter_mut() {
-        if !device.provisional
+        let complete = !device.provisional
             && !device.product_type.is_empty()
             && !device.product_version.is_empty()
-        {
+            && device.name != "iOS 设备";
+        if complete {
             continue;
         }
         // `lockdown info` reaches devices through usbmuxd; Bonjour-only entries
@@ -656,11 +621,9 @@ fn fill_device_metadata(app: &AppHandle, devices: &mut [IosDevice]) {
         let info = match cached_metadata(&key) {
             Some(info) => info,
             None => {
-                // Autopair would pop a trust dialog from a background scan, so only
-                // query devices that already have a classic pair record.
-                if !has_classic_pair_record(app, &device.udid) {
-                    continue;
-                }
+                // Do not gate this on a local pair record: Windows often keeps the
+                // record only inside usbmuxd, and `lockdown info` validates that
+                // copy itself. Failures are cached briefly to avoid retry loops.
                 let fetched = fetch_lockdown_metadata(app, &device.udid);
                 store_metadata(&key, fetched.clone());
                 fetched
